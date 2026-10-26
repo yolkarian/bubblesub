@@ -1,77 +1,34 @@
-FROM ubuntu:latest AS base
+FROM debian:trixie AS base
 
+ARG ZIG_VERSION=0.17.0
+
+ENV DEBIAN_FRONTEND=noninteractive
 ENV SYSTEM_PACKAGES="\
-    build-essential software-properties-common locales autoconf automake \
-    libtool git-core pkg-config wget nasm libxkbcommon-x11-0"
-ENV MPV_PACKAGES="\
-    libmpv-dev"
-ENV FFMPEG_PACKAGES="\
-    libavcodec-dev libavformat-dev libavdevice-dev zlib1g-dev"
+    ca-certificates curl xz-utils git pkg-config"
 ENV BUBBLESUB_PACKAGES="\
-    python3.10 python3-pyqt5 python3-pyqt5.qtopengl libfftw3-dev xvfb libqt5gui5"
+    libgtk-4-dev libmpv-dev libffms2-dev libenchant-2-dev libass-dev \
+    libepoxy-dev hunspell-en-us fonts-dejavu-core fonts-noto-cjk"
+ENV TEST_PACKAGES="\
+    xvfb xauth xdotool x11-utils imagemagick ffmpeg \
+    libgl1-mesa-dri libegl-mesa0 libglx-mesa0"
 ENV EXTRA_PACKAGES="\
     neovim"
 
-# Disable user-interaction
-ENV DEBIAN_FRONTEND=noninteractive
-# Install dependencies
 RUN apt-get update && \
     apt-get install --no-install-suggests --no-install-recommends -y \
         $SYSTEM_PACKAGES \
-        $MPV_PACKAGES \
-        $FFMPEG_PACKAGES \
         $BUBBLESUB_PACKAGES \
+        $TEST_PACKAGES \
         $EXTRA_PACKAGES && \
     apt-get clean -y && \
     rm -rf /var/lib/apt/lists/*
 
-RUN apt-get update && apt-get -y --no-install-recommends install \
-    ca-certificates \
-    curl
+RUN curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" \
+        | tar -xJ -C /opt && \
+    ln -s "/opt/zig-x86_64-linux-${ZIG_VERSION}/zig" /usr/local/bin/zig
 
-
-# Set Python environment
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
-
-# Disable git sslVerify
-RUN git config --global http.sslVerify false
-# Install ffms2
-RUN git clone https://github.com/FFMS/ffms2.git --branch 5.0 && \
-    cd ffms2 && \
-    ./autogen.sh && \
-    make && \
-    make install
-RUN ldconfig
+# GTK and mpv run headless in tests; keep them quiet and software-rendered.
+ENV GTK_A11Y=none
+ENV LIBGL_ALWAYS_SOFTWARE=1
 
 WORKDIR /bubblesub
-
-# Install bubblesub dependencies
-COPY pyproject.toml .
-COPY README.md README.md
-COPY bubblesub bubblesub
-RUN uv sync --dev
-RUN uv pip install .
-
-FROM base AS tests
-
-COPY docker/entrypoint_tests.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-
-FROM base AS bubblesub
-RUN apt-get update && \
-    apt-get -y --no-install-recommends install \
-        gosu \
-        libswscale-dev \
-        libavutil-dev \
-        libavfilter-dev \
-        pulseaudio
-
-ENV PULSE_SERVER=host.docker.internal
-RUN mkdir /home/user
-RUN cp -r /bubblesub /home/user
-
-COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
-WORKDIR /home/user
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
