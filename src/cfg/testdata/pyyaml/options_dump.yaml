@@ -1,0 +1,45 @@
+audio:
+    auto_sel_subtitle: true
+    auto_view_lead_in: 10000
+    auto_view_lead_out: 10000
+    auto_view_max: 30000
+    auto_view_min: 10000
+    auto_view_style: dynamic
+    show_text_on_spectrogram: true
+basic:
+    log_levels:
+    - error
+    - warning
+    - info
+    - cmd-echo
+    max_undo: 1000
+    vim_mode: false
+gui:
+    console_history: []
+    current_theme: system-light
+    fonts: {}
+    grid_columns: {}
+    preview_fonts: true
+    spell_check: en
+    splitters: {}
+    try_to_refresh_fonts: true
+    visibility:
+        console-container: false
+        note-editor: true
+        video-controller: true
+search:
+    case_sensitive: false
+    history: []
+    mode: 1
+    use_regexes: false
+styles:
+    preview_background: grid.png
+    preview_test_text: "Test \u30C6\u30B9\u30C8\n0123456789"
+subs:
+    default_duration: 2000
+    max_characters_per_second: 15
+video:
+    subs_sync_interval: 65
+    sync_pos_to_selection: true
+view:
+    current: full

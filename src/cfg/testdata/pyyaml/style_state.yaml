@@ -1,0 +1,12 @@
+grid_columns:
+    col1:
+    - 0
+    - 0
+    col2:
+    - 1280
+    - 720
+recent_files:
+- /home/user/a.ass
+- /home/user/b.ass
+splitter_state: !!binary |
+    AAAA//4AAAABAAAAAg==

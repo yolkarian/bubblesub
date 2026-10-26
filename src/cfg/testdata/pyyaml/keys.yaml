@@ -1,0 +1,16 @@
+? ''
+: 1
+'#': 10
+'-': 9
+'123': 4
+?q: 11
+'a: b': 6
+a:b: 5
+key with space: 2
+? 'multi
+
+    line'
+: 8
+? xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+: 7
+'yes': 3

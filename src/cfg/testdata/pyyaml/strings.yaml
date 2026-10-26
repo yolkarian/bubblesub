@@ -1,0 +1,40 @@
+amp: '&x'
+brace: '[x]'
+colon: 'a: b'
+colonend: 'x:'
+cr: "a\rb"
+dash: '- x'
+dash2: -x
+dquote: say "hi"
+emoji: "\U0001F600"
+empty: ''
+hash: 'a #b'
+hash2: a#b
+lead_sp: ' x'
+long: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+long_sentence: The quick brown fox jumps over the lazy dog while the industrious programmer
+    writes many tests for the editor
+long_uni: "\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\
+    \u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\
+    \u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\
+    \u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6\u30C6"
+long_words: word word word word word word word word word word word word word word
+    word word word word word word word word word word word word word word word word
+nbsp: "a\_b"
+nl: 'a
+
+    b'
+nl2: 'a
+
+
+    b'
+nul: "a\0b"
+num: '42'
+plain: hello world
+quote: it's
+star: '*x'
+tab: "a\tb"
+trail_sp: 'x '
+uni: "\xFC"
+uni2: "test \u30C6\u30B9\u30C8"
+'yes': 'yes'
