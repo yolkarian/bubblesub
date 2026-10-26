@@ -1,0 +1,42 @@
+//! Media module: ffms2 (indexing, video/audio decoding), FFT/spectrogram math,
+//! video band helpers, libass rendering and PNG encoding.
+//!
+//! Mirrors the parts of the Python program that used `ffms2`,
+//! `numpy`/`pyfftw` (spectrogram), `ass_renderer` (libass) and `PIL` (PNG
+//! screenshots):
+//!
+//! | Zig | Python |
+//! |---|---|
+//! | `ffms` | `ffms2` usage in `api/audio_stream.py`, `api/video_stream.py` |
+//! | `fft` | `numpy.fft` / `pyfftw` |
+//! | `spectrogram` | `ui/audio/audio_preview.py` (`SpectrumWorker`) |
+//! | `video_band` | `ui/audio/video_preview.py` (`VideoBandWorker`) |
+//! | `ass_render` | `ref/ass_renderer` (libass) |
+//! | `png` | `PIL.Image.save` for screenshots |
+
+const std = @import("std");
+
+pub const ffms = @import("ffms.zig");
+pub const fft = @import("fft.zig");
+pub const spectrogram = @import("spectrogram.zig");
+pub const video_band = @import("video_band.zig");
+pub const ass_render = @import("ass_render.zig");
+pub const png = @import("png.zig");
+
+pub const AssRenderer = ass_render.AssRenderer;
+pub const SampleFormat = ffms.SampleFormat;
+pub const Index = ffms.Index;
+pub const VideoSource = ffms.VideoSource;
+pub const AudioSource = ffms.AudioSource;
+pub const indexFile = ffms.indexFile;
+
+test {
+    std.testing.refAllDecls(@This());
+    _ = @import("ffms.zig");
+    _ = @import("fft.zig");
+    _ = @import("spectrogram.zig");
+    _ = @import("video_band.zig");
+    _ = @import("ass_render.zig");
+    _ = @import("png.zig");
+    _ = @import("ffms_test.zig");
+}
