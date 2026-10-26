@@ -1,0 +1,834 @@
+[
+ {
+  "name": "empty",
+  "group": "ok",
+  "input": "",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "comments",
+  "group": "ok",
+  "input": "; one\n;two\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "crlf",
+  "group": "ok",
+  "input": "[Script Info]\r\nTitle: x\r\n\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,hi\r\n",
+  "kind": "ok",
+  "output": "[Script Info]\nTitle: x\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,{TIME:1000,2000}hi\n",
+  "message": null
+ },
+ {
+  "name": "no_trailing_newline",
+  "group": "ok",
+  "input": "[Script Info]\nTitle: x",
+  "kind": "ok",
+  "output": "[Script Info]\nTitle: x\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "bom_only",
+  "group": "ok",
+  "input": "﻿",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "bom_sections",
+  "group": "ok",
+  "input": "﻿[Script Info]\nTitle: x\n",
+  "kind": "ok",
+  "output": "[Script Info]\nTitle: x\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "blank_lines_everywhere",
+  "group": "ok",
+  "input": "\n\n\n[Script Info]\n\n\nTitle: x\n\n\n\n[Events]\n\n\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\n\n\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,hi\n\n\n",
+  "kind": "ok",
+  "output": "[Script Info]\nTitle: x\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,{TIME:1000,2000}hi\n",
+  "message": null
+ },
+ {
+  "name": "indented_lines",
+  "group": "ok",
+  "input": "[Script Info]\n  Title  :   x  \n",
+  "kind": "ok",
+  "output": "[Script Info]\nTitle  : x\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "section_order",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,hi\n\n[Script Info]\nTitle: later\n",
+  "kind": "ok",
+  "output": "[Script Info]\nTitle: later\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,{TIME:1000,2000}hi\n",
+  "message": null
+ },
+ {
+  "name": "repeated_sections",
+  "group": "ok",
+  "input": "[Script Info]\nA: 1\n[Script Info]\nB: 2\n",
+  "kind": "ok",
+  "output": "[Script Info]\nB: 2\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "repeated_events",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,first\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:03.00,0:00:04.00,D,,0,0,0,,second\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:03.00,0:00:04.00,D,,0,0,0,,{TIME:3000,4000}second\n",
+  "message": null
+ },
+ {
+  "name": "empty_section",
+  "group": "ok",
+  "input": "[Script Info]\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "empty_format",
+  "group": "ok",
+  "input": "[T]\nFormat: \n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[T]\n",
+  "message": null
+ },
+ {
+  "name": "format_no_space",
+  "group": "ok",
+  "input": "[T]\nFormat:a,b\nR: 1,2\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[T]\nFormat: a,b\nR: 1,2\n",
+  "message": null
+ },
+ {
+  "name": "format_extra_spaces",
+  "group": "ok",
+  "input": "[T]\nFormat:  a , b ,c\nR: 1,2,3\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[T]\nFormat: a,b,c\nR: 1,2,3\n",
+  "message": null
+ },
+ {
+  "name": "format_one_column",
+  "group": "ok",
+  "input": "[T]\nFormat: only\nR: value\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[T]\nFormat: only\nR: value\n",
+  "message": null
+ },
+ {
+  "name": "format_dupe_three",
+  "group": "ok",
+  "input": "[T]\nFormat: a,b,a,b\nR: 1,2,3,4\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[T]\nFormat: a,b\nR: 3,4\n",
+  "message": null
+ },
+ {
+  "name": "row_no_comma",
+  "group": "ok",
+  "input": "[T]\nFormat: a\nR: value\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[T]\nFormat: a\nR: value\n",
+  "message": null
+ },
+ {
+  "name": "row_empty_values",
+  "group": "ok",
+  "input": "[T]\nFormat: a,b\nR: ,\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[T]\nFormat: a,b\nR: ,\n",
+  "message": null
+ },
+ {
+  "name": "row_spaces",
+  "group": "ok",
+  "input": "[T]\nFormat: a, b\nR: x ,  y  \n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[T]\nFormat: a,b\nR: x ,  y\n",
+  "message": null
+ },
+ {
+  "name": "semicolon_in_value",
+  "group": "ok",
+  "input": "[Script Info]\nKey: a;b\n",
+  "kind": "ok",
+  "output": "[Script Info]\nKey: a;b\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "colon_in_value",
+  "group": "ok",
+  "input": "[Script Info]\nKey: a:b:c\n",
+  "kind": "ok",
+  "output": "[Script Info]\nKey: a:b:c\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "empty_value",
+  "group": "ok",
+  "input": "[Script Info]\nKey:\n",
+  "kind": "ok",
+  "output": "[Script Info]\nKey:\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "space_only_value",
+  "group": "ok",
+  "input": "[Script Info]\nKey:    \n",
+  "kind": "ok",
+  "output": "[Script Info]\nKey:\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "tab_value",
+  "group": "ok",
+  "input": "[Script Info]\nKey:\tvalue\n",
+  "kind": "ok",
+  "output": "[Script Info]\nKey: value\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "unicode",
+  "group": "ok",
+  "input": "[Script Info]\nKey: 日本語テスト\n",
+  "kind": "ok",
+  "output": "[Script Info]\nKey: 日本語テスト\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "unknown_section_kv",
+  "group": "ok",
+  "input": "[Whatever]\nA: 1\nB: 2\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[Whatever]\nA: 1\nB: 2\n",
+  "message": null
+ },
+ {
+  "name": "unknown_section_table",
+  "group": "ok",
+  "input": "[Whatever]\nFormat: A,B\nR: 1,2\nS: 3,4\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[Whatever]\nFormat: A,B\nR: 1,2\nS: 3,4\n",
+  "message": null
+ },
+ {
+  "name": "unknown_section_mixed",
+  "group": "ok",
+  "input": "[Whatever]\nFormat: A,B\nR: 1,2\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[Whatever]\nFormat: A,B\nR: 1,2\n",
+  "message": null
+ },
+ {
+  "name": "comment_inside_table",
+  "group": "ok",
+  "input": "[T]\nFormat: a,b\n;comment\nR: 1,2\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[T]\nFormat: a,b\nR: 1,2\n",
+  "message": null
+ },
+ {
+  "name": "time_tag_refine",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:13.94,0:00:15.61,,,0,0,0,,{TIME:13941,15619}refined\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:13.94,0:00:15.61,,,0,0,0,,{TIME:13941,15619}refined\n",
+  "message": null
+ },
+ {
+  "name": "time_tag_too_far",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:13.94,0:00:15.61,,,0,0,0,,{TIME:13950,15620}far\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:13.94,0:00:15.61,,,0,0,0,,{TIME:13940,15610}far\n",
+  "message": null
+ },
+ {
+  "name": "time_tag_negative",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:13.94,0:00:15.61,,,0,0,0,,{TIME:-5,-6}x\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:13.94,0:00:15.61,,,0,0,0,,{TIME:13940,15610}x\n",
+  "message": null
+ },
+ {
+  "name": "time_tag_malformed",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:13.94,0:00:15.61,,,0,0,0,,{TIME:abc}x\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:13.94,0:00:15.61,,,0,0,0,,{TIME:13940,15610}{TIME:abc}x\n",
+  "message": null
+ },
+ {
+  "name": "time_tag_no_brace",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:13.94,0:00:15.61,,,0,0,0,,{TIME:13941,15619x\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:13.94,0:00:15.61,,,0,0,0,,{TIME:13940,15610}{TIME:13941,15619x\n",
+  "message": null
+ },
+ {
+  "name": "note_escape",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{NOTE:escaped \\[braces\\] and \\\\ slashes}text\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}text{NOTE:escaped \\[braces\\] and \\\\ slashes}\n",
+  "message": null
+ },
+ {
+  "name": "note_and_time",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{NOTE:n}{TIME:1000,2000}text\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}text{NOTE:n}\n",
+  "message": null
+ },
+ {
+  "name": "note_empty",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{NOTE:}text\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}text\n",
+  "message": null
+ },
+ {
+  "name": "note_unterminated",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{NOTE:abc\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}{NOTE:abc\n",
+  "message": null
+ },
+ {
+  "name": "note_in_middle",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,a{NOTE:n}b\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}ab{NOTE:n}\n",
+  "message": null
+ },
+ {
+  "name": "text_commas",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,Hello, world, again\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}Hello, world, again\n",
+  "message": null
+ },
+ {
+  "name": "text_tags",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{\\i1}italic{\\i0}\\Nline\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}{\\i1}italic{\\i0}\\Nline\n",
+  "message": null
+ },
+ {
+  "name": "fields_with_commas",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Style,Na,me,0,0,0,fx,text\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #3 (\"Dialogue: 0,0:00:01.00,0:00:02.00,Style,Na,me,0,0,0,fx,text\"): invalid literal for int() with base 10: 'me'"
+ },
+ {
+  "name": "event_negative",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: -1,0:00:01.00,0:00:02.00,D,,0,0,0,,hi\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: -1,0:00:01.00,0:00:02.00,D,,0,0,0,,{TIME:1000,2000}hi\n",
+  "message": null
+ },
+ {
+  "name": "event_margins",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,A,-1,-2,-3,fx,hi\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,A,-1,-2,-3,fx,{TIME:1000,2000}hi\n",
+  "message": null
+ },
+ {
+  "name": "event_large_layer",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 2147483647,0:00:01.00,0:00:02.00,D,,0,0,0,,hi\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 2147483647,0:00:01.00,0:00:02.00,D,,0,0,0,,{TIME:1000,2000}hi\n",
+  "message": null
+ },
+ {
+  "name": "event_comment",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nComment: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,hi\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nComment: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,{TIME:1000,2000}hi\n",
+  "message": null
+ },
+ {
+  "name": "event_hours_two_digits",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,12:34:56.78,99:59:59.99,D,,0,0,0,,hi\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,12:34:56.78,99:59:59.99,D,,0,0,0,,{TIME:45296780,359999990}hi\n",
+  "message": null
+ },
+ {
+  "name": "event_centiseconds",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.5,0:00:02,D,,0,0,0,,hi\n",
+  "kind": "assert",
+  "output": null,
+  "message": "AssertionError()"
+ },
+ {
+  "name": "event_comma_timestamp",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01,00,0:00:02,00,D,,0,0,0,,hi\n",
+  "kind": "assert",
+  "output": null,
+  "message": "AssertionError()"
+ },
+ {
+  "name": "style_all",
+  "group": "ok",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,55,&H00E7F4FF,&H000000FF,&H0025315A,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: Default,Arial,55,&H00E7F4FF,&H000000FF,&H0025315A,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "style_floats",
+  "group": "ok",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: A,Arial,20.9,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,33.333333333333336,100,0.1,-0.5,1,0.000001,1e-7,2,9,9,9,1\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,33.333333333333336,100,0.1,-0.5,1,0.000001,1E-7,2,9,9,9,1\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "style_ints_as_floats",
+  "group": "ok",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: A,Arial,20.0,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100.0,100.0,0.0,0.0,1,2.0,0.0,2,9.9,9.9,9.9,1\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,9,9,9,1\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "style_bold_values",
+  "group": "ok",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,-1,-1,-1,100,100,0,0,1,2.5,0,2,10,10,10,1\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,-1,-1,-1,100,100,0,0,1,2.5,0,2,10,10,10,1\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "style_weird_bold",
+  "group": "ok",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,1,1,1,1,100,100,0,0,1,2.5,0,2,10,10,10,1\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "style_color_with_amp",
+  "group": "ok",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: A,Arial,20,&HFFFFFF&,&H000000FF&,&H00000000&,&H00000000&,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "style_scale_big",
+  "group": "ok",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,1e20,1e-20,100,100,1,2.5,0,2,10,10,10,1\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100000000000000000000,1E-20,100,100,1,2.5,0,2,10,10,10,1\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "kitchen_sink",
+  "group": "ok",
+  "input": "﻿; leading comment\n[Script Info]\n; Script generated by Aegisub\nTitle: Kitchen sink\nScriptType: v4.00+\nPlayResX: 1280\nPlayResY: 720\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,DejaVu Sans,48,&H00FFFFFF,&H000000FF,&H00101010,&H7F101010,-1,0,0,0,100,100,2.5,-15,1,3.5,1.25,2,10,20,30,1\nStyle: Weird,Comic Sans MS,12.5,&HFF010203,&H80000000,&H00010203,&H00FFFFFF,0,-1,0,-1,110.5,90,0,0,3,0,0,7,0,0,0,0\n\n[Custom Section]\n; a comment inside\nKey: value\nSpaced:    padded\n\n[Unknown Table]\nFormat: Name,Rating\nCuisine: Pizza,10\nCuisine: Macaroni,8\n",
+  "kind": "ok",
+  "output": "[Script Info]\nTitle: Kitchen sink\nScriptType: v4.00+\nPlayResX: 1280\nPlayResY: 720\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: Default,DejaVu Sans,48,&H00FFFFFF,&H000000FF,&H00101010,&H7F101010,-1,0,0,0,100,100,2.5,-15,1,3.5,1.25,2,10,20,30,1\nStyle: Weird,Comic Sans MS,12,&HFF010203,&H80000000,&H00010203,&H00FFFFFF,0,-1,0,-1,110.5,90,0,0,3,0,0,7,0,0,0,0\n\n[Events]\n\n[Custom Section]\nKey: value\nSpaced: padded\n\n[Unknown Table]\nFormat: Name,Rating\nCuisine: Pizza,10\nCuisine: Macaroni,8\n",
+  "message": null
+ },
+ {
+  "name": "section_with_only_comment",
+  "group": "ok",
+  "input": "[Script Info]\nTitle: x\n\n[Empty]\n; nothing here\n",
+  "kind": "ok",
+  "output": "[Script Info]\nTitle: x\n\n[V4+ Styles]\n\n[Events]\n\n[Empty]\n",
+  "message": null
+ },
+ {
+  "name": "dummy_file",
+  "group": "ok",
+  "input": "﻿[Script Info]\n; Script generated by Aegisub 3.2.2\n; http://www.aegisub.org/\nTitle: Default Aegisub file\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\nYCbCr Matrix: TV.601\nPlayResX: 1920\nPlayResY: 1080\n\n[Aegisub Project Garbage]\nLast Style Storage: Default\nAudio File: [ReinForce] Saki -  Achiga-hen ~Episode of Side-A~ Kuro's Birthday (BDRip 1920x1080 x264 FLAC).mkv\nVideo File: [ReinForce] Saki -  Achiga-hen ~Episode of Side-A~ Kuro's Birthday (BDRip 1920x1080 x264 FLAC).mkv\nVideo AR Mode: 4\nVideo AR Value: 1.777778\nVideo Zoom Percent: 0.375000\nScroll Position: 33\nActive Line: 47\nVideo Position: 7132\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,55,&H00E7F4FF,&H000000FF,&H0025315A,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:06.21,0:00:07.22,Default,,0,0,0,,Ako!{NOTE:アコ}\nDialogue: 0,0:00:08.71,0:00:10.95,Default,,0,0,0,,- Shizu!\\\\N- Ako!\n\n[Favorite Meals]\nFormat: Name,Rating\nCuisine: Pizza,10\nCuisine: Macaroni,8\nCuisine: Veggies,1\n",
+  "kind": "ok",
+  "output": "[Script Info]\nTitle: Default Aegisub file\nScriptType: v4.00+\nWrapStyle: 0\nScaledBorderAndShadow: yes\nYCbCr Matrix: TV.601\nPlayResX: 1920\nPlayResY: 1080\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: Default,Arial,55,&H00E7F4FF,&H000000FF,&H0025315A,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:06.21,0:00:07.22,Default,,0,0,0,,{TIME:6210,7220}Ako!{NOTE:アコ}\nDialogue: 0,0:00:08.71,0:00:10.95,Default,,0,0,0,,{TIME:8710,10950}- Shizu!\\\\N- Ako!\n\n[Aegisub Project Garbage]\nLast Style Storage: Default\nAudio File: [ReinForce] Saki -  Achiga-hen ~Episode of Side-A~ Kuro's Birthday (BDRip 1920x1080 x264 FLAC).mkv\nVideo File: [ReinForce] Saki -  Achiga-hen ~Episode of Side-A~ Kuro's Birthday (BDRip 1920x1080 x264 FLAC).mkv\nVideo AR Mode: 4\nVideo AR Value: 1.777778\nVideo Zoom Percent: 0.375000\nScroll Position: 33\nActive Line: 47\nVideo Position: 7132\n\n[Favorite Meals]\nFormat: Name,Rating\nCuisine: Pizza,10\nCuisine: Macaroni,8\nCuisine: Veggies,1\n",
+  "message": null
+ },
+ {
+  "name": "events_heading_only",
+  "group": "ok",
+  "input": "[Events]",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: expected a table header"
+ },
+ {
+  "name": "styles_heading_only",
+  "group": "ok",
+  "input": "[V4+ Styles]",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: expected a table header"
+ },
+ {
+  "name": "script_info_heading_only",
+  "group": "ok",
+  "input": "[Script Info]",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "format_mid_section",
+  "group": "ok",
+  "input": "[T]\nA: 1\nFormat: x,y\nR: 1,2\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #2 (\"A: 1\"): expected the table header to be named \"Format\""
+ },
+ {
+  "name": "heading_spaces",
+  "group": "ok",
+  "input": "[ Events ]\nA: 1\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[ Events ]\nA: 1\n",
+  "message": null
+ },
+ {
+  "name": "events_reordered",
+  "group": "ok",
+  "input": "[Events]\nFormat: Text, Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect\nhi,0,0:00:01.00,0:00:02.00,D,,0,0,0,fx\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #3 (\"hi,0,0:00:01.00,0:00:02.00,D,,0,0,0,fx\"): expected a colon"
+ },
+ {
+  "name": "events_dupe_text",
+  "group": "ok",
+  "input": "[Events]\nFormat: Text,Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nfirst,0,0:00:01.00,0:00:02.00,D,,0,0,0,fx,last\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #3 (\"first,0,0:00:01.00,0:00:02.00,D,,0,0,0,fx,last\"): expected a colon"
+ },
+ {
+  "name": "note_twice",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{NOTE:a}b{NOTE:c}\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}b{NOTE:c}{NOTE:a}\n",
+  "message": null
+ },
+ {
+  "name": "time_twice",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}a{TIME:1001,2001}b\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}a{TIME:1001,2001}b\n",
+  "message": null
+ },
+ {
+  "name": "time_then_note",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}{NOTE:n}x\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}x{NOTE:n}\n",
+  "message": null
+ },
+ {
+  "name": "note_hash_chars",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{NOTE:%d %s #x}text\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,{TIME:1000,2000}text{NOTE:%d %s #x}\n",
+  "message": null
+ },
+ {
+  "name": "event_style_comma",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Sty,le,A,,0,0,0,,hi\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #3 (\"Dialogue: 0,0:00:01.00,0:00:02.00,Sty,le,A,,0,0,0,,hi\"): invalid literal for int() with base 10: 'A'"
+ },
+ {
+  "name": "event_hours_1digit",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,1:02:03.04,9:59:59.99,D,,0,0,0,,hi\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,1:02:03.04,9:59:59.99,D,,0,0,0,,{TIME:3723040,35999990}hi\n",
+  "message": null
+ },
+ {
+  "name": "event_2digit_ms",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,{TIME:1000,2000}x\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,{TIME:1000,2000}x\n",
+  "message": null
+ },
+ {
+  "name": "negative_time",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:00.00,D,,0,0,0,,{TIME:-100,-200}x\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:00.00,0:00:00.00,D,,0,0,0,,{TIME:0,0}x\n",
+  "message": null
+ },
+ {
+  "name": "bom_after_heading",
+  "group": "ok",
+  "input": "[Script Info]\n﻿Title: x\n",
+  "kind": "ok",
+  "output": "[Script Info]\nTitle: x\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "nbsp_whitespace",
+  "group": "ok",
+  "input": "[Script Info]\nKey: value\n",
+  "kind": "ok",
+  "output": "[Script Info]\nKey: value\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "style_no_style_rows",
+  "group": "ok",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "style_two_rows",
+  "group": "ok",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\nStyle: B,Times,30,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,1,1,1,50,50,1,1,3,1,2,9,5,5,5,0\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\nStyle: B,Times,30,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,50,50,1,1,3,1,2,9,5,5,5,0\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "style_zero_values",
+  "group": "ok",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: ,,0,&H00000000,&H00000000,&H00000000,&H00000000,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\nFormat: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding\nStyle: ,,0,&H00000000,&H00000000,&H00000000,&H00000000,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "kv_dupe_keys",
+  "group": "ok",
+  "input": "[Script Info]\nA: 1\nB: 2\nA: 3\n",
+  "kind": "ok",
+  "output": "[Script Info]\nA: 3\nB: 2\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "section_repeated_twice_both_tabular",
+  "group": "ok",
+  "input": "[T]\nFormat: a\nR: 1\n[T]\nFormat: b\nS: 2\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[T]\nFormat: a\nR: 1\n\n[T]\nFormat: b\nS: 2\n",
+  "message": null
+ },
+ {
+  "name": "trailing_whitespace_lines",
+  "group": "ok",
+  "input": "[Script Info]\nTitle: x   \n\n\n",
+  "kind": "ok",
+  "output": "[Script Info]\nTitle: x\n\n[V4+ Styles]\n\n[Events]\n",
+  "message": null
+ },
+ {
+  "name": "long_text",
+  "group": "ok",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\nFormat: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,{TIME:1000,2000}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+  "message": null
+ },
+ {
+  "name": "table_extra_column",
+  "group": "ok",
+  "input": "[T]\nFormat: a\nR: 1,2\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[T]\nFormat: a\nR: 1,2\n",
+  "message": null
+ },
+ {
+  "name": "table_no_body",
+  "group": "ok",
+  "input": "[S]\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[S]\n",
+  "message": null
+ },
+ {
+  "name": "table_no_format",
+  "group": "ok",
+  "input": "[S]\nSomething else: derp\n",
+  "kind": "ok",
+  "output": "[Script Info]\n\n[V4+ Styles]\n\n[Events]\n\n[S]\nSomething else: derp\n",
+  "message": null
+ },
+ {
+  "name": "no_sections",
+  "group": "err",
+  "input": "no sections",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #1 (\"no sections\"): expected a section"
+ },
+ {
+  "name": "events_no_format",
+  "group": "err",
+  "input": "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,hi\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #2 (\"Dialogue: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,hi\"): expected the table header to be named \"Format\""
+ },
+ {
+  "name": "styles_no_format",
+  "group": "err",
+  "input": "[V4+ Styles]\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #2 (\"Style: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\"): expected the table header to be named \"Format\""
+ },
+ {
+  "name": "table_missing_column",
+  "group": "err",
+  "input": "[T]\nFormat: a,b,c\nR: 1\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #3 (\"R: 1\"): expected 3 values"
+ },
+ {
+  "name": "text_before_section",
+  "group": "err",
+  "input": "junk\n[Script Info]\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #1 (\"junk\"): expected a section"
+ },
+ {
+  "name": "bad_header",
+  "group": "err",
+  "input": "xxx\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #1 (\"xxx\"): expected a section"
+ },
+ {
+  "name": "kv_no_colon",
+  "group": "err",
+  "input": "[S]\nno value\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #2 (\"no value\"): expected a colon"
+ },
+ {
+  "name": "table_short_row",
+  "group": "err",
+  "input": "[S]\nFormat: a,b\nR: 1\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #3 (\"R: 1\"): expected 2 values"
+ },
+ {
+  "name": "table_no_space_row",
+  "group": "err",
+  "input": "[S]\nFormat: a,b\nR: 1,2\nQ:3,4\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #4 (\"Q:3,4\"): expected a colon"
+ },
+ {
+  "name": "style_unknown_type",
+  "group": "err",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nUnknown: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #3 (\"Unknown: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\"): unknown style type: \"Unknown\""
+ },
+ {
+  "name": "style_bad_int",
+  "group": "err",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,xyz1\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #3 (\"Style: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,xyz1\"): expected 23 values"
+ },
+ {
+  "name": "style_bad_float",
+  "group": "err",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,abc,100,0,0,1,2.5,0,2,10,10,10,1\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #3 (\"Style: A,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,abc,100,0,0,1,2.5,0,2,10,10,10,1\"): could not convert string to float: 'abc'"
+ },
+ {
+  "name": "style_bad_color",
+  "group": "err",
+  "input": "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: A,Arial,20,&HXX,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #3 (\"Style: A,Arial,20,&HXX,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.5,0,2,10,10,10,1\"): invalid literal for int() with base 16: 'XX'"
+ },
+ {
+  "name": "event_unknown_type",
+  "group": "err",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nNothing: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,hi\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #3 (\"Nothing: 0,0:00:01.00,0:00:02.00,D,,0,0,0,,hi\"): unknown event type: \"Nothing\""
+ },
+ {
+  "name": "event_bad_layer",
+  "group": "err",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: x,0:00:01.00,0:00:02.00,D,,0,0,0,,hi\n",
+  "kind": "error",
+  "output": null,
+  "message": "corrupt ASS file: error while parsing line #3 (\"Dialogue: x,0:00:01.00,0:00:02.00,D,,0,0,0,,hi\"): invalid literal for int() with base 10: 'x'"
+ },
+ {
+  "name": "event_bad_time",
+  "group": "err",
+  "input": "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,bad,0:00:02.00,D,,0,0,0,,hi\n",
+  "kind": "error",
+  "output": null,
+  "message": "AssertionError: AssertionError()"
+ },
+ {
+  "name": "event_missing_column",
+  "group": "err",
+  "input": "[Events]\nFormat: Layer, Start, End\nDialogue: 0,0:00:01.00,0:00:02.00\n",
+  "kind": "error",
+  "output": null,
+  "message": "KeyError: 'Text'"
+ }
+]

@@ -27,9 +27,12 @@ const Mod = struct {
 
 const mods = [_]Mod{
     .{ .name = "util", .root = "src/util/root.zig", .deps = &.{} },
+    .{ .name = "ass_tags", .root = "src/ass_tags/root.zig", .deps = &.{"util"} },
     .{ .name = "fmt", .root = "src/fmt/root.zig", .deps = &.{"util"} },
     .{ .name = "cfg", .root = "src/cfg/root.zig", .deps = &.{"util"} },
     .{ .name = "media", .root = "src/media/root.zig", .deps = &.{ "util", "fmt", "c_ffms", "c_ass" } },
+    .{ .name = "spell", .root = "src/spell/root.zig", .deps = &.{ "util", "ass_tags", "c_enchant" } },
+    .{ .name = "api", .root = "src/api/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell" } },
 };
 
 pub fn build(b: *std.Build) void {
