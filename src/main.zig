@@ -343,11 +343,17 @@ fn destroy(state: *Startup) void {
         window.destroy();
         state.window = null;
     }
+    // The GUI implementation points into `app`, which is freed below: the
+    // callbacks run by `drainMainLoop` must find no GUI.
+    state.api.gui.setImpl(null);
     if (state.app) |app| {
         app.theme.deinit();
         state.gpa.destroy(app);
         state.app = null;
     }
+    // Before the plugin host is freed: a deferred `reload-cmds` still queued
+    // refers to it.
+    drainMainLoop();
     if (state.plugins) |plugins| {
         plugins.destroy();
         state.plugins = null;
@@ -360,6 +366,17 @@ fn destroy(state: *Startup) void {
     state.config.deinit();
     if (state.config_dir) |dir| state.gpa.free(dir);
     if (state.cache_dir) |dir| state.gpa.free(dir);
+}
+
+/// Runs the main-loop callbacks queued after `g_application_run` returned:
+/// repaint notifications of the stopped media workers, events of the
+/// terminated player, log lines and results of background threads. Each owns
+/// a heap closure (and references) that is only released when it runs. The
+/// windows are gone, so no input is processed any more; the bound guards
+/// against a source that keeps rescheduling itself.
+fn drainMainLoop() void {
+    var budget: usize = 10_000;
+    while (budget > 0 and c.g_main_context_iteration(null, gtk.FALSE) != 0) : (budget -= 1) {}
 }
 
 const testing = std.testing;
