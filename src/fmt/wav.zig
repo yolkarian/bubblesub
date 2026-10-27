@@ -146,7 +146,6 @@ pub fn writeRaw(
     try w.writeAll(samples[0..data_size]);
 }
 
-
 const testing = std.testing;
 
 test "writes mono pcm header" {

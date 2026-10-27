@@ -181,8 +181,8 @@ fn runGtk(state: *Startup) !c_int {
     // into `g_application_quit` so the configuration is saved and the media
     // threads are joined instead of the process dying mid-write.
     running_application = application;
-    _ = gUnixSignalAdd(@intFromEnum(std.posix.SIG.INT), onQuitSignal);
-    _ = gUnixSignalAdd(@intFromEnum(std.posix.SIG.TERM), onQuitSignal);
+    _ = gUnixSignalAdd(@backingInt(std.posix.SIG.INT), onQuitSignal);
+    _ = gUnixSignalAdd(@backingInt(std.posix.SIG.TERM), onQuitSignal);
 
     var argvv = [_:null]?[*:0]const u8{"bubblesub"};
     const status = c.g_application_run(@ptrCast(application), 1, @ptrCast(&argvv));

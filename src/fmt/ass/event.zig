@@ -468,7 +468,7 @@ fn findTimeTag(text: []const u8) ?TagMatch {
         return .{
             .start = at,
             .end = i + 1,
-            .body = text[at..i + 1],
+            .body = text[at .. i + 1],
             .start_ms = start_ms,
             .end_ms = end_ms,
         };

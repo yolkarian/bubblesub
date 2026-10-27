@@ -309,15 +309,15 @@ test "evalExpr rejects bitwise xor like Python does" {
 
 test "evalExpr rejects malformed expressions" {
     const bad = [_][]const u8{
-        "1 +",   "",
-        "1 2",   "3 **",
-        "*3",    "abc",
- "(1+2",
-        "1+2)",  ")",
-        "()",    "1..2",
-        "0x",    "1e",
+        "1 +",     "",
+        "1 2",     "3 **",
+        "*3",      "abc",
+        "(1+2",    "1+2)",
+        ")",       "()",
+        "1..2",    "0x",
+        "1e",
         // Leading indentation makes Python's tokenizer raise IndentationError.
-        " 2 * 3",
+             " 2 * 3",
         "\t2 * 3",
     };
     for (bad) |expr| {

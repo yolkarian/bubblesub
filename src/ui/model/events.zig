@@ -114,7 +114,7 @@ pub const Column = enum(usize) {
 
     pub fn fromIndex(index: usize) Column {
         std.debug.assert(index < count);
-        return @enumFromInt(index);
+        return @fromBackingInt(@intCast(index));
     }
 };
 

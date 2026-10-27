@@ -175,7 +175,7 @@ pub const MenuConfig = struct {
                 continue;
             }
 
-            const section = &sections[@intFromEnum(active_context)];
+            const section = &sections[@backingInt(active_context)];
             try section.appendSlice(self.gpa, line);
             try section.append(self.gpa, '\n');
         }
@@ -194,7 +194,7 @@ pub const MenuConfig = struct {
 
     /// Port of `MenuConfig.__getitem__`.
     pub fn get(self: *MenuConfig, context: MenuContext) *MenuItem {
-        return &self.menus[@intFromEnum(context)];
+        return &self.menus[@backingInt(context)];
     }
 };
 

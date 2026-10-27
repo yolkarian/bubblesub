@@ -2713,7 +2713,7 @@ fn formatPyFloat(buffer: []u8, value: f64) []const u8 {
         buffer[n] = '.';
         n += 1;
         if (digits.len > 1) {
-            @memcpy(buffer[n..][0..digits.len - 1], digits[1..]);
+            @memcpy(buffer[n..][0 .. digits.len - 1], digits[1..]);
             n += digits.len - 1;
         } else {
             buffer[n] = '0';
@@ -3238,7 +3238,6 @@ test "emitter quotes like PyYAML" {
         }
         map.deinit(testing.allocator);
     }
-
 
     const cases = [_]struct { text: []const u8, expected: []const u8 }{
         .{ .text = "hello", .expected = "plain: hello\n" },
