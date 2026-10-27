@@ -8,8 +8,8 @@
 //!
 //! The port keeps the same architecture:
 //!
-//! * [`VimSession`] is the msgpack-RPC client (a minimal encoder/decoder for
-//!   the subset of msgpack the neovim API uses),
+//! * [`VimSession`] is the msgpack-RPC client: requests are packed and
+//!   responses decoded with msgpack-c,
 //! * [`VimTextEdit`] is the widget: a `GtkTextView` plus the synchronisation
 //!   logic of `VimTextEdit._sync_ui`,
 //! * the pure position helpers (`byte_pos_to_string_pos`,
@@ -28,6 +28,7 @@ const api = @import("api");
 
 const gtk = @import("gtk.zig");
 const c = gtk.c;
+const mp = @import("c_msgpack");
 
 /// `KEYMAP` of the original: key presses that neovim spells with a symbolic
 /// name instead of the character they produce.
@@ -258,281 +259,98 @@ pub fn joinLines(gpa: Allocator, lines: []const []const u8) Allocator.Error![]u8
 }
 
 // ---------------------------------------------------------------------------
-// msgpack
+// msgpack-c glue
 // ---------------------------------------------------------------------------
+//
+// Requests are built as `msgpack_object` trees and serialised by the
+// library's own `msgpack_pack_object`. The header-only `msgpack_pack_str`
+// family cannot be used: translate-c mistranslates its byte-access macros
+// (`&((uint8_t*)&d)[0]` becomes indexing a single-item pointer).
 
-const msgpack = struct {
-    pub const Error = error{
-        EndOfStream,
-        Unsupported,
-        ReadFailed,
-        OutOfMemory,
-    } || Io.Cancelable;
-
-    /// A decoded msgpack value. Slices point into the arena the value was
-    /// decoded with, so `deinit` is not needed.
-    pub const Value = union(enum) {
-        nil,
-        boolean: bool,
-        int: i64,
-        float: f64,
-        string: []const u8,
-        binary: []const u8,
-        array: []Value,
-        map: []Entry,
-
-        pub const Entry = struct { key: Value, value: Value };
-
-        pub fn asString(self: Value) ?[]const u8 {
-            return switch (self) {
-                .string => |s| s,
-                .binary => |s| s,
-                else => null,
-            };
-        }
-
-        pub fn asInt(self: Value) ?i64 {
-            return switch (self) {
-                .int => |v| v,
-                .float => |v| if (v == @trunc(v)) @intFromFloat(v) else null,
-                .boolean => |v| @intFromBool(v),
-                else => null,
-            };
-        }
-
-        pub fn asBool(self: Value) ?bool {
-            return switch (self) {
-                .boolean => |v| v,
-                .int => |v| v != 0,
-                else => null,
-            };
-        }
-
-        pub fn asArray(self: Value) ?[]Value {
-            return switch (self) {
-                .array => |v| v,
-                else => null,
-            };
-        }
-
-        /// Value of a map key (`nvim_get_mode` returns `{mode, blocking}`).
-        pub fn field(self: Value, name: []const u8) ?Value {
-            switch (self) {
-                .map => |entries| {
-                    for (entries) |entry| {
-                        const key = entry.key.asString() orelse continue;
-                        if (std.mem.eql(u8, key, name)) return entry.value;
-                    }
-                    return null;
-                },
-                else => return null,
-            }
-        }
-    };
-
-    fn writeNil(w: *Io.Writer) Io.Writer.Error!void {
-        try w.writeAll("\xc0");
-    }
-
-    fn writeBool(w: *Io.Writer, value: bool) Io.Writer.Error!void {
-        try w.writeAll(if (value) "\xc3" else "\xc2");
-    }
-
-    fn writeInt(w: *Io.Writer, value: i64) Io.Writer.Error!void {
-        var buffer: [9]u8 = undefined;
-        if (value >= 0 and value <= 0x7f) {
-            buffer[0] = @intCast(value);
-            return w.writeAll(buffer[0..1]);
-        }
-        if (value < 0 and value >= -32) {
-            buffer[0] = @bitCast(@as(i8, @intCast(value)));
-            return w.writeAll(buffer[0..1]);
-        }
-        if (value >= 0 and value <= 0xff) {
-            buffer[0] = 0xcc;
-            buffer[1] = @intCast(value);
-            return w.writeAll(buffer[0..2]);
-        }
-        if (value >= 0 and value <= 0xffff) {
-            buffer[0] = 0xcd;
-            std.mem.writeInt(u16, buffer[1..3], @intCast(value), .big);
-            return w.writeAll(buffer[0..3]);
-        }
-        if (value >= 0 and value <= 0xffff_ffff) {
-            buffer[0] = 0xce;
-            std.mem.writeInt(u32, buffer[1..5], @intCast(value), .big);
-            return w.writeAll(buffer[0..5]);
-        }
-        if (value >= 0) {
-            buffer[0] = 0xcf;
-            std.mem.writeInt(u64, buffer[1..9], @intCast(value), .big);
-            return w.writeAll(buffer[0..9]);
-        }
-        if (value >= std.math.minInt(i8)) {
-            buffer[0] = 0xd0;
-            buffer[1] = @bitCast(@as(i8, @intCast(value)));
-            return w.writeAll(buffer[0..2]);
-        }
-        if (value >= std.math.minInt(i16)) {
-            buffer[0] = 0xd1;
-            std.mem.writeInt(i16, buffer[1..3], @intCast(value), .big);
-            return w.writeAll(buffer[0..3]);
-        }
-        if (value >= std.math.minInt(i32)) {
-            buffer[0] = 0xd2;
-            std.mem.writeInt(i32, buffer[1..5], @intCast(value), .big);
-            return w.writeAll(buffer[0..5]);
-        }
-        buffer[0] = 0xd3;
-        std.mem.writeInt(i64, buffer[1..9], value, .big);
-        return w.writeAll(buffer[0..9]);
-    }
-
-    fn writeArrayHeader(w: *Io.Writer, len: usize) Io.Writer.Error!void {
-        var buffer: [5]u8 = undefined;
-        if (len <= 15) {
-            buffer[0] = 0x90 | @as(u8, @intCast(len));
-            return w.writeAll(buffer[0..1]);
-        }
-        if (len <= 0xffff) {
-            buffer[0] = 0xdc;
-            std.mem.writeInt(u16, buffer[1..3], @intCast(len), .big);
-            return w.writeAll(buffer[0..3]);
-        }
-        buffer[0] = 0xdd;
-        std.mem.writeInt(u32, buffer[1..5], @intCast(len), .big);
-        return w.writeAll(buffer[0..5]);
-    }
-
-    fn writeString(w: *Io.Writer, text: []const u8) Io.Writer.Error!void {
-        var buffer: [5]u8 = undefined;
-        if (text.len <= 31) {
-            buffer[0] = 0xa0 | @as(u8, @intCast(text.len));
-            try w.writeAll(buffer[0..1]);
-        } else if (text.len <= 0xff) {
-            buffer[0] = 0xd9;
-            buffer[1] = @intCast(text.len);
-            try w.writeAll(buffer[0..2]);
-        } else if (text.len <= 0xffff) {
-            buffer[0] = 0xda;
-            std.mem.writeInt(u16, buffer[1..3], @intCast(text.len), .big);
-            try w.writeAll(buffer[0..3]);
-        } else {
-            buffer[0] = 0xdb;
-            std.mem.writeInt(u32, buffer[1..5], @intCast(text.len), .big);
-            try w.writeAll(buffer[0..5]);
-        }
-        try w.writeAll(text);
-    }
-
-    /// One request/notification parameter.
-    pub const Param = union(enum) {
-        nil,
-        boolean: bool,
-        int: i64,
-        string: []const u8,
-        array_int: []const i64,
-        array_string: []const []const u8,
-    };
-
-    fn writeParam(w: *Io.Writer, param: Param) Io.Writer.Error!void {
-        switch (param) {
-            .nil => try writeNil(w),
-            .boolean => |v| try writeBool(w, v),
-            .int => |v| try writeInt(w, v),
-            .string => |v| try writeString(w, v),
-            .array_int => |values| {
-                try writeArrayHeader(w, values.len);
-                for (values) |value| try writeInt(w, value);
-            },
-            .array_string => |values| {
-                try writeArrayHeader(w, values.len);
-                for (values) |value| try writeString(w, value);
-            },
-        }
-    }
-
-    /// Reads one value out of `reader`; strings and arrays are allocated from
-    /// `arena`.
-    fn readValue(reader: *Io.File.Reader, arena: Allocator) Error!Value {
-        const first = try readByte(reader);
-        if (first <= 0x7f) return .{ .int = first }; // positive fixint
-        if (first >= 0xe0) return .{ .int = @as(i8, @bitCast(first)) }; // negative fixint
-        if (first & 0xf0 == 0x80) return readMap(reader, arena, first & 0x0f);
-        if (first & 0xf0 == 0x90) return readArray(reader, arena, first & 0x0f);
-        if (first & 0xe0 == 0xa0) return readString(reader, arena, first & 0x1f);
-        return switch (first) {
-            0xc0 => .nil,
-            0xc2 => .{ .boolean = false },
-            0xc3 => .{ .boolean = true },
-            0xc4 => .{ .binary = try readBytes(reader, arena, try readInt(reader, u8)) },
-            0xc5 => .{ .binary = try readBytes(reader, arena, try readInt(reader, u16)) },
-            0xc6 => .{ .binary = try readBytes(reader, arena, try readInt(reader, u32)) },
-            0xca => .{ .float = @floatCast(@as(f32, @bitCast(try readInt(reader, u32)))) },
-            0xcb => .{ .float = @bitCast(try readInt(reader, u64)) },
-            0xcc => .{ .int = @intCast(try readInt(reader, u8)) },
-            0xcd => .{ .int = @intCast(try readInt(reader, u16)) },
-            0xce => .{ .int = @intCast(try readInt(reader, u32)) },
-            0xcf => blk: {
-                const raw = try readInt(reader, u64);
-                break :blk .{ .int = std.math.cast(i64, raw) orelse std.math.maxInt(i64) };
-            },
-            0xd0 => .{ .int = @as(i8, @bitCast(try readInt(reader, u8))) },
-            0xd1 => .{ .int = @as(i16, @bitCast(try readInt(reader, u16))) },
-            0xd2 => .{ .int = @as(i32, @bitCast(try readInt(reader, u32))) },
-            0xd3 => .{ .int = @bitCast(try readInt(reader, u64)) },
-            0xd9 => .{ .string = try readBytes(reader, arena, try readInt(reader, u8)) },
-            0xda => .{ .string = try readBytes(reader, arena, try readInt(reader, u16)) },
-            0xdb => .{ .string = try readBytes(reader, arena, try readInt(reader, u32)) },
-            0xdc => readArray(reader, arena, try readInt(reader, u16)),
-            0xdd => readArray(reader, arena, try readInt(reader, u32)),
-            0xde => readMap(reader, arena, try readInt(reader, u16)),
-            0xdf => readMap(reader, arena, try readInt(reader, u32)),
-            else => error.Unsupported,
-        };
-    }
-
-    fn readByte(reader: *Io.File.Reader) Error!u8 {
-        return reader.interface.takeByte() catch |err| switch (err) {
-            error.EndOfStream => error.EndOfStream,
-            error.ReadFailed => error.ReadFailed,
-        };
-    }
-
-    fn readInt(reader: *Io.File.Reader, comptime T: type) Error!T {
-        return reader.interface.takeInt(T, .big) catch |err| switch (err) {
-            error.EndOfStream => error.EndOfStream,
-            error.ReadFailed => error.ReadFailed,
-        };
-    }
-
-    fn readBytes(reader: *Io.File.Reader, arena: Allocator, len: usize) Error![]const u8 {
-        return reader.interface.readAllocAll(arena, len) catch |err| switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            error.EndOfStream => error.EndOfStream,
-            error.ReadFailed => error.ReadFailed,
-        };
-    }
-
-    fn readString(reader: *Io.File.Reader, arena: Allocator, len: usize) Error!Value {
-        return .{ .string = try readBytes(reader, arena, len) };
-    }
-
-    fn readArray(reader: *Io.File.Reader, arena: Allocator, len: usize) Error!Value {
-        const values = try arena.alloc(Value, len);
-        for (values) |*value| value.* = try readValue(reader, arena);
-        return .{ .array = values };
-    }
-
-    fn readMap(reader: *Io.File.Reader, arena: Allocator, len: usize) Error!Value {
-        const entries = try arena.alloc(Value.Entry, len);
-        for (entries) |*entry| {
-            entry.key = try readValue(reader, arena);
-            entry.value = try readValue(reader, arena);
-        }
-        return .{ .map = entries };
-    }
+/// One request parameter, in the shapes the neovim API calls below use.
+pub const Param = union(enum) {
+    boolean: bool,
+    int: i64,
+    string: []const u8,
+    array_string: []const []const u8,
 };
+
+/// msgpack object lengths are 32-bit.
+fn objectLen(len: usize) error{WriteFailed}!u32 {
+    return std.math.cast(u32, len) orelse error.WriteFailed;
+}
+
+fn boolObject(value: bool) mp.msgpack_object {
+    return .{ .type = mp.MSGPACK_OBJECT_BOOLEAN, .via = .{ .boolean = value } };
+}
+
+fn intObject(value: i64) mp.msgpack_object {
+    return if (value >= 0)
+        .{ .type = mp.MSGPACK_OBJECT_POSITIVE_INTEGER, .via = .{ .u64 = @intCast(value) } }
+    else
+        .{ .type = mp.MSGPACK_OBJECT_NEGATIVE_INTEGER, .via = .{ .i64 = value } };
+}
+
+/// A string object borrowing `text`.
+fn strObject(text: []const u8) error{WriteFailed}!mp.msgpack_object {
+    return .{ .type = mp.MSGPACK_OBJECT_STR, .via = .{ .str = .{ .size = try objectLen(text.len), .ptr = text.ptr } } };
+}
+
+/// An array object borrowing `items`.
+fn arrayObject(items: []mp.msgpack_object) error{WriteFailed}!mp.msgpack_object {
+    return .{ .type = mp.MSGPACK_OBJECT_ARRAY, .via = .{ .array = .{ .size = try objectLen(items.len), .ptr = items.ptr } } };
+}
+
+/// Integer value of a decoded object (neovim sends integral floats and
+/// booleans in places where numbers are expected, so those convert too).
+fn objectInt(object: mp.msgpack_object) ?i64 {
+    return switch (object.type) {
+        mp.MSGPACK_OBJECT_POSITIVE_INTEGER => std.math.cast(i64, object.via.u64) orelse std.math.maxInt(i64),
+        mp.MSGPACK_OBJECT_NEGATIVE_INTEGER => object.via.i64,
+        mp.MSGPACK_OBJECT_FLOAT32, mp.MSGPACK_OBJECT_FLOAT64 => if (object.via.f64 == @trunc(object.via.f64))
+            std.math.lossyCast(i64, object.via.f64)
+        else
+            null,
+        mp.MSGPACK_OBJECT_BOOLEAN => @intFromBool(object.via.boolean),
+        else => null,
+    };
+}
+
+fn objectBool(object: mp.msgpack_object) ?bool {
+    return switch (object.type) {
+        mp.MSGPACK_OBJECT_BOOLEAN => object.via.boolean,
+        mp.MSGPACK_OBJECT_POSITIVE_INTEGER, mp.MSGPACK_OBJECT_NEGATIVE_INTEGER => object.via.i64 != 0,
+        else => null,
+    };
+}
+
+/// Text of a string (or binary) object; points into the decoded message.
+fn objectString(object: mp.msgpack_object) ?[]const u8 {
+    const ptr, const size = switch (object.type) {
+        mp.MSGPACK_OBJECT_STR => .{ object.via.str.ptr, object.via.str.size },
+        mp.MSGPACK_OBJECT_BIN => .{ object.via.bin.ptr, object.via.bin.size },
+        else => return null,
+    };
+    return if (size == 0) "" else ptr[0..size];
+}
+
+fn objectArray(object: mp.msgpack_object) ?[]const mp.msgpack_object {
+    if (object.type != mp.MSGPACK_OBJECT_ARRAY) return null;
+    const array = object.via.array;
+    return if (array.size == 0) &.{} else array.ptr[0..array.size];
+}
+
+/// Value of a map key (`nvim_get_mode` returns `{mode, blocking}`).
+fn objectField(object: mp.msgpack_object, name: []const u8) ?mp.msgpack_object {
+    if (object.type != mp.MSGPACK_OBJECT_MAP) return null;
+    const map = object.via.map;
+    if (map.size == 0) return null;
+    for (map.ptr[0..map.size]) |entry| {
+        const key = objectString(entry.key) orelse continue;
+        if (std.mem.eql(u8, key, name)) return entry.val;
+    }
+    return null;
+}
 
 // ---------------------------------------------------------------------------
 // neovim session
@@ -557,17 +375,30 @@ pub const Mode = struct {
 ///
 /// Errors mirror `OSError`/`pynvim` failures: any of them means the session is
 /// unusable and the widget has to restart it.
-pub const SessionError = msgpack.Error || error{ ProtocolError, WriteFailed };
+pub const SessionError = error{ EndOfStream, ReadFailed, WriteFailed, ProtocolError, OutOfMemory } || Io.Cancelable;
 
-/// Read buffer of the response stream.
-const read_buffer_len = 64 * 1024;
+/// Free space requested from the unpacker before every read of neovim's
+/// output.
+const read_chunk = 16 * 1024;
+
+/// The `result` of one RPC response as decoded by msgpack-c. `object` points
+/// into the message's zone, which `deinit` releases.
+pub const Response = struct {
+    unpacked: mp.msgpack_unpacked,
+    object: mp.msgpack_object,
+
+    pub fn deinit(self: *Response) void {
+        mp.msgpack_unpacked_destroy(&self.unpacked);
+    }
+};
 
 pub const VimSession = struct {
     gpa: Allocator,
     io: Io,
     child: std.process.Child,
-    reader: Io.File.Reader,
-    read_buffer: []u8,
+    /// msgpack-c's streaming decoder over neovim's stdout. It owns the receive
+    /// buffer, so bytes of a following message survive between calls.
+    unpacker: mp.msgpack_unpacker,
     next_msg_id: i64 = 1,
     /// Extra `nvim` arguments (`vim_arguments` of the widget).
     arguments: []const []const u8,
@@ -592,19 +423,15 @@ pub const VimSession = struct {
         }) catch return error.WriteFailed;
         errdefer child.kill(io);
 
-        const buffer = gpa.alloc(u8, read_buffer_len) catch {
-            return error.OutOfMemory;
-        };
-        errdefer gpa.free(buffer);
-
         self.* = .{
             .gpa = gpa,
             .io = io,
             .child = child,
-            .reader = Io.File.Reader.initStreaming(child.stdout.?, io, buffer),
-            .read_buffer = buffer,
+            .unpacker = undefined,
             .arguments = arguments,
         };
+        if (!mp.msgpack_unpacker_init(&self.unpacker, mp.MSGPACK_UNPACKER_INIT_BUFFER_SIZE)) return error.OutOfMemory;
+        errdefer mp.msgpack_unpacker_destroy(&self.unpacker);
 
         // `_restart_session`: pynvim sends these right after connecting.
         try self.command("set clipboard+=unnamed");
@@ -615,138 +442,153 @@ pub const VimSession = struct {
     pub fn destroy(self: *VimSession) void {
         const gpa = self.gpa;
         if (self.child.id != null) self.child.kill(self.io);
-        gpa.free(self.read_buffer);
+        mp.msgpack_unpacker_destroy(&self.unpacker);
         gpa.destroy(self);
     }
 
-    /// Sends one RPC request and returns its result; notifications that arrive
-    /// in between are dropped.
-    pub fn call(self: *VimSession, method: []const u8, params: []const msgpack.Param) SessionError!msgpack.Value {
+    /// Sends one RPC request and returns its result (release it with
+    /// `Response.deinit`); notifications that arrive in between are dropped.
+    pub fn call(self: *VimSession, method: []const u8, params: []const Param) SessionError!Response {
         const msg_id = self.next_msg_id;
         self.next_msg_id += 1;
-
-        var aw: Io.Writer.Allocating = .init(self.gpa);
-        defer aw.deinit();
-        try msgpack.writeArrayHeader(&aw.writer, 4);
-        try msgpack.writeInt(&aw.writer, 0);
-        try msgpack.writeInt(&aw.writer, msg_id);
-        try msgpack.writeString(&aw.writer, method);
-        try msgpack.writeArrayHeader(&aw.writer, params.len);
-        for (params) |param| try msgpack.writeParam(&aw.writer, param);
-
-        const payload = aw.written();
-        const stdin = self.child.stdin orelse return error.WriteFailed;
-        stdin.writeStreamingAll(self.io, payload) catch return error.WriteFailed;
+        try self.send(msg_id, method, params);
 
         while (true) {
-            var arena_state = std.heap.ArenaAllocator.init(self.gpa);
-            defer arena_state.deinit();
-            const arena = arena_state.allocator();
-
-            const message = try msgpack.readValue(&self.reader, arena);
-            const fields = message.asArray() orelse return error.ProtocolError;
-            if (fields.len < 1) return error.ProtocolError;
-            const kind = fields[0].asInt() orelse return error.ProtocolError;
-
-            if (kind == 2) continue; // notification
-            if (kind != 1 or fields.len < 4) return error.ProtocolError;
-
-            const response_id = fields[1].asInt() orelse return error.ProtocolError;
-            if (response_id != msg_id) continue;
-
-            const err = fields[2];
-            if (err != .nil) {
-                return error.ProtocolError;
+            var response: Response = .{ .unpacked = undefined, .object = undefined };
+            mp.msgpack_unpacked_init(&response.unpacked);
+            const result = self.receiveResult(msg_id, &response.unpacked) catch |err| {
+                response.deinit();
+                return err;
+            };
+            if (result) |object| {
+                response.object = object;
+                return response;
             }
-            // The result is only valid while the arena lives; callers extract
-            // what they need through the `*Value` copy below.
-            return copyValue(self.gpa, fields[3]) catch error.OutOfMemory;
+            response.deinit();
         }
     }
 
-    /// Deep copy of a value into `gpa`; strings and arrays are owned by the
-    /// caller (see [`freeValue`]).
-    fn copyValue(gpa: Allocator, value: msgpack.Value) Allocator.Error!msgpack.Value {
-        return switch (value) {
-            .nil => .nil,
-            .boolean => |v| .{ .boolean = v },
-            .int => |v| .{ .int = v },
-            .float => |v| .{ .float = v },
-            .string => |v| .{ .string = try gpa.dupe(u8, v) },
-            .binary => |v| .{ .binary = try gpa.dupe(u8, v) },
-            .array => |values| blk: {
-                const copy = try gpa.alloc(msgpack.Value, values.len);
-                errdefer gpa.free(copy);
-                for (values, 0..) |item, i| copy[i] = try copyValue(gpa, item);
-                break :blk .{ .array = copy };
-            },
-            .map => |entries| blk: {
-                const copy = try gpa.alloc(msgpack.Value.Entry, entries.len);
-                errdefer gpa.free(copy);
-                for (entries, 0..) |entry, i| {
-                    copy[i] = .{
-                        .key = try copyValue(gpa, entry.key),
-                        .value = try copyValue(gpa, entry.value),
-                    };
-                }
-                break :blk .{ .map = copy };
-            },
+    /// Most parameters any of the calls below passes.
+    const max_params = 5;
+
+    /// Serialises the msgpack-RPC request `[0, msg_id, method, params]` with
+    /// msgpack-c and writes it to neovim's stdin.
+    fn send(self: *VimSession, msg_id: i64, method: []const u8, params: []const Param) SessionError!void {
+        std.debug.assert(params.len <= max_params);
+        var args: [max_params]mp.msgpack_object = undefined;
+        // Element objects of the (single) string-list parameter.
+        var items: []mp.msgpack_object = &.{};
+        defer self.gpa.free(items);
+        for (params, 0..) |param, i| {
+            args[i] = switch (param) {
+                .boolean => |v| boolObject(v),
+                .int => |v| intObject(v),
+                .string => |v| try strObject(v),
+                .array_string => |values| blk: {
+                    std.debug.assert(items.len == 0);
+                    items = try self.gpa.alloc(mp.msgpack_object, values.len);
+                    for (values, items) |value, *item| item.* = try strObject(value);
+                    break :blk try arrayObject(items);
+                },
+            };
+        }
+        var request = [_]mp.msgpack_object{
+            intObject(0),
+            intObject(msg_id),
+            try strObject(method),
+            try arrayObject(args[0..params.len]),
         };
+
+        var buffer: mp.msgpack_sbuffer = undefined;
+        mp.msgpack_sbuffer_init(&buffer);
+        defer mp.msgpack_sbuffer_destroy(&buffer);
+        var packer: mp.msgpack_packer = undefined;
+        mp.msgpack_packer_init(&packer, &buffer, mp.msgpack_sbuffer_write);
+        // Non-zero only when the buffer cannot grow.
+        if (mp.msgpack_pack_object(&packer, try arrayObject(&request)) != 0) return error.OutOfMemory;
+
+        const stdin = self.child.stdin orelse return error.WriteFailed;
+        stdin.writeStreamingAll(self.io, buffer.data[0..buffer.size]) catch return error.WriteFailed;
     }
 
-    /// Frees a value returned by [`VimSession.call`].
-    pub fn freeValue(gpa: Allocator, value: msgpack.Value) void {
-        switch (value) {
-            .string => |v| gpa.free(v),
-            .binary => |v| gpa.free(v),
-            .array => |values| {
-                for (values) |item| freeValue(gpa, item);
-                gpa.free(values);
-            },
-            .map => |entries| {
-                for (entries) |entry| {
-                    freeValue(gpa, entry.key);
-                    freeValue(gpa, entry.value);
-                }
-                gpa.free(entries);
-            },
-            else => {},
+    /// Decodes the next message into `unpacked`. Returns the result when it
+    /// is the response to `msg_id`, null for notifications and stale
+    /// responses.
+    fn receiveResult(self: *VimSession, msg_id: i64, unpacked: *mp.msgpack_unpacked) SessionError!?mp.msgpack_object {
+        try self.receive(unpacked);
+        const fields = objectArray(unpacked.data) orelse return error.ProtocolError;
+        if (fields.len < 1) return error.ProtocolError;
+        const kind = objectInt(fields[0]) orelse return error.ProtocolError;
+
+        if (kind == 2) return null; // notification
+        if (kind != 1 or fields.len < 4) return error.ProtocolError;
+
+        const response_id = objectInt(fields[1]) orelse return error.ProtocolError;
+        if (response_id != msg_id) return null;
+        if (fields[2].type != mp.MSGPACK_OBJECT_NIL) return error.ProtocolError;
+        return fields[3];
+    }
+
+    /// Feeds neovim's output to the unpacker until one whole message is
+    /// decoded.
+    fn receive(self: *VimSession, unpacked: *mp.msgpack_unpacked) SessionError!void {
+        while (true) {
+            switch (mp.msgpack_unpacker_next(&self.unpacker, unpacked)) {
+                mp.MSGPACK_UNPACK_SUCCESS => return,
+                mp.MSGPACK_UNPACK_CONTINUE => try self.fill(),
+                mp.MSGPACK_UNPACK_NOMEM_ERROR => return error.OutOfMemory,
+                else => return error.ProtocolError,
+            }
         }
+    }
+
+    /// Reads what neovim has written so far straight into the unpacker's
+    /// buffer.
+    fn fill(self: *VimSession) SessionError!void {
+        if (!mp.msgpack_unpacker_reserve_buffer(&self.unpacker, read_chunk)) return error.OutOfMemory;
+        const space = mp.msgpack_unpacker_buffer(&self.unpacker)[0..mp.msgpack_unpacker_buffer_capacity(&self.unpacker)];
+        const stdout = self.child.stdout orelse return error.EndOfStream;
+        const count = stdout.readStreaming(self.io, &.{space}) catch |err| switch (err) {
+            error.EndOfStream => return error.EndOfStream,
+            error.Canceled => return error.Canceled,
+            else => return error.ReadFailed,
+        };
+        mp.msgpack_unpacker_buffer_consumed(&self.unpacker, count);
     }
 
     // -- convenience wrappers over the RPC calls the widget makes ----------
 
     /// `nvim.command`.
     pub fn command(self: *VimSession, text: []const u8) SessionError!void {
-        const result = try self.call("nvim_command", &.{.{ .string = text }});
-        freeValue(self.gpa, result);
+        var response = try self.call("nvim_command", &.{.{ .string = text }});
+        response.deinit();
     }
 
     /// `nvim.input`.
     pub fn input(self: *VimSession, keys: []const u8) SessionError!void {
-        const result = try self.call("nvim_input", &.{.{ .string = keys }});
-        freeValue(self.gpa, result);
+        var response = try self.call("nvim_input", &.{.{ .string = keys }});
+        response.deinit();
     }
 
     /// `nvim.eval`; the returned number is the evaluated integer expression.
     pub fn evalInt(self: *VimSession, expression: []const u8) SessionError!i64 {
-        const result = try self.call("nvim_eval", &.{.{ .string = expression }});
-        defer freeValue(self.gpa, result);
-        return result.asInt() orelse error.ProtocolError;
+        var response = try self.call("nvim_eval", &.{.{ .string = expression }});
+        defer response.deinit();
+        return objectInt(response.object) orelse error.ProtocolError;
     }
 
     /// `nvim_get_mode`.
     pub fn getMode(self: *VimSession) SessionError!Mode {
-        const result = try self.call("nvim_get_mode", &.{});
-        defer freeValue(self.gpa, result);
+        var response = try self.call("nvim_get_mode", &.{});
+        defer response.deinit();
 
         var mode: Mode = .{};
-        const name = (result.field("mode") orelse return error.ProtocolError).asString() orelse
+        const name = objectString(objectField(response.object, "mode") orelse return error.ProtocolError) orelse
             return error.ProtocolError;
         const len = @min(name.len, mode.buffer.len);
         @memcpy(mode.buffer[0..len], name[0..len]);
         mode.len = len;
-        mode.blocking = (result.field("blocking") orelse return error.ProtocolError).asBool() orelse
+        mode.blocking = objectBool(objectField(response.object, "blocking") orelse return error.ProtocolError) orelse
             return error.ProtocolError;
         return mode;
     }
@@ -754,21 +596,21 @@ pub const VimSession = struct {
     /// The current buffer's lines (`list(nvim.current.buffer)`); the caller
     /// owns them (free with [`freeLines`]).
     pub fn getBufferLines(self: *VimSession, gpa: Allocator) SessionError![][]u8 {
-        const result = try self.call("nvim_buf_get_lines", &.{
+        var response = try self.call("nvim_buf_get_lines", &.{
             .{ .int = 0 },
             .{ .int = 0 },
             .{ .int = -1 },
             .{ .boolean = true },
         });
-        defer freeValue(self.gpa, result);
+        defer response.deinit();
 
-        const values = result.asArray() orelse return error.ProtocolError;
+        const values = objectArray(response.object) orelse return error.ProtocolError;
         const lines = try gpa.alloc([]u8, values.len);
         errdefer gpa.free(lines);
         var filled: usize = 0;
         errdefer for (lines[0..filled]) |line| gpa.free(line);
         for (values, 0..) |value, i| {
-            const text = value.asString() orelse return error.ProtocolError;
+            const text = objectString(value) orelse return error.ProtocolError;
             lines[i] = try gpa.dupe(u8, text);
             filled = i + 1;
         }
@@ -777,32 +619,32 @@ pub const VimSession = struct {
 
     /// `nvim.current.buffer[:] = lines`.
     pub fn setBufferLines(self: *VimSession, lines: []const []const u8) SessionError!void {
-        const result = try self.call("nvim_buf_set_lines", &.{
+        var response = try self.call("nvim_buf_set_lines", &.{
             .{ .int = 0 },
             .{ .int = 0 },
             .{ .int = -1 },
             .{ .boolean = true },
             .{ .array_string = lines },
         });
-        freeValue(self.gpa, result);
+        response.deinit();
     }
 
     /// `len(nvim.current.buffer)`: the number of lines.
     pub fn lineCount(self: *VimSession) SessionError!usize {
-        const result = try self.call("nvim_buf_line_count", &.{.{ .int = 0 }});
-        defer freeValue(self.gpa, result);
-        const value = result.asInt() orelse return error.ProtocolError;
+        var response = try self.call("nvim_buf_line_count", &.{.{ .int = 0 }});
+        defer response.deinit();
+        const value = objectInt(response.object) orelse return error.ProtocolError;
         return if (value > 0) @intCast(value) else 0;
     }
 
     /// `nvim.current.window.cursor`: 0-based line and *byte* column.
     pub fn getCursor(self: *VimSession) SessionError!PositionBytes {
-        const result = try self.call("nvim_win_get_cursor", &.{.{ .int = 0 }});
-        defer freeValue(self.gpa, result);
-        const values = result.asArray() orelse return error.ProtocolError;
+        var response = try self.call("nvim_win_get_cursor", &.{.{ .int = 0 }});
+        defer response.deinit();
+        const values = objectArray(response.object) orelse return error.ProtocolError;
         if (values.len < 2) return error.ProtocolError;
-        const row = values[0].asInt() orelse return error.ProtocolError;
-        const col = values[1].asInt() orelse return error.ProtocolError;
+        const row = objectInt(values[0]) orelse return error.ProtocolError;
+        const col = objectInt(values[1]) orelse return error.ProtocolError;
         return .{
             .row = if (row > 0) @intCast(row - 1) else 0,
             .col = if (col > 0) @intCast(col) else 0,
@@ -816,13 +658,13 @@ pub const VimSession = struct {
     pub fn getPos(self: *VimSession, mark: []const u8, expression_buffer: []u8) SessionError!PositionBytes {
         const expression = std.fmt.bufPrint(expression_buffer, "getpos(\"{s}\")", .{mark}) catch
             return error.ProtocolError;
-        const result = try self.call("nvim_eval", &.{.{ .string = expression }});
-        defer freeValue(self.gpa, result);
+        var response = try self.call("nvim_eval", &.{.{ .string = expression }});
+        defer response.deinit();
 
-        const values = result.asArray() orelse return error.ProtocolError;
+        const values = objectArray(response.object) orelse return error.ProtocolError;
         if (values.len < 4) return error.ProtocolError;
-        const lnum = values[1].asInt() orelse return error.ProtocolError;
-        const col = values[2].asInt() orelse return error.ProtocolError;
+        const lnum = objectInt(values[1]) orelse return error.ProtocolError;
+        const col = objectInt(values[2]) orelse return error.ProtocolError;
         return .{
             .row = if (lnum > 0) @intCast(lnum - 1) else 0,
             .col = if (col > 0) @intCast(col - 1) else 0,
@@ -1428,29 +1270,6 @@ test "key text mirrors QKeyEvent.text" {
     try testing.expectEqual(@as(?[]const u8, null), keyText(c.GDK_KEY_Return, 0, &buffer));
     try testing.expectEqualStrings("<CR>", nvimKeysFor(c.GDK_KEY_Return).?);
     try testing.expectEqual(@as(?[]const u8, null), nvimKeysFor(c.GDK_KEY_a));
-}
-
-test "msgpack encoding" {
-    const gpa = testing.allocator;
-    var aw: Io.Writer.Allocating = .init(gpa);
-    defer aw.deinit();
-
-    try msgpack.writeInt(&aw.writer, 0);
-    try msgpack.writeInt(&aw.writer, 127);
-    try msgpack.writeInt(&aw.writer, -1);
-    try msgpack.writeInt(&aw.writer, 300);
-    try msgpack.writeString(&aw.writer, "ab");
-    try msgpack.writeArrayHeader(&aw.writer, 2);
-
-    const bytes = aw.written();
-    try testing.expectEqualSlices(u8, &.{
-        0x00, // 0
-        0x7f, // 127
-        0xff, // -1
-        0xcd, 0x01, 0x2c, // 300
-        0xa2, 'a', 'b', // "ab"
-        0x92, // [2]
-    }, bytes);
 }
 
 /// Ported from `tests/ui/test_vim_text_edit.py`: the same key sequence must

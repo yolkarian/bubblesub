@@ -166,7 +166,7 @@ const DialogState = struct {
     preview_text: gtk.Widget = undefined,
     preview_background: gtk.Widget = undefined,
     renderer: ?media.AssRenderer = null,
-    preview_pixbuf: ?*c.GdkPixbuf = null,
+    preview_surface: ?*c.cairo_surface_t = null,
     /// Size the cached preview was rendered at.
     preview_size: [2]c_int = .{ 0, 0 },
     /// Set while the editor writes the style into the widgets, so the change
@@ -234,8 +234,8 @@ fn cleanup(state: *DialogState) void {
     state.rows.deinit(gpa);
     if (state.font_combo) |combo| combo.destroy();
     state.font_combo = null;
-    if (state.preview_pixbuf) |pixbuf| c.g_object_unref(@ptrCast(pixbuf));
-    state.preview_pixbuf = null;
+    if (state.preview_surface) |surface| c.cairo_surface_destroy(surface);
+    state.preview_surface = null;
     if (state.renderer) |*renderer| renderer.deinit();
     state.renderer = null;
 }
@@ -960,7 +960,7 @@ fn previewText(state: *DialogState, gpa: Allocator) ?[]u8 {
 }
 
 /// `update_preview`: renders the selected style over the background.
-fn renderPreview(state: *DialogState, width: c_int, height: c_int) ?*c.GdkPixbuf {
+fn renderPreview(state: *DialogState, width: c_int, height: c_int) ?*c.cairo_surface_t {
     if (width <= 0 or height <= 0) return null;
     const style = state.selectedStyle() orelse return null;
     const gpa = state.app.gpa;
@@ -1032,76 +1032,57 @@ fn renderPreview(state: *DialogState, width: c_int, height: c_int) ?*c.GdkPixbuf
     defer gpa.free(subs);
     renderer.render(0, aspect_ratio, subs, w, h) catch return null;
 
-    return compositePreview(state, gpa, subs, w, h);
+    return compositePreview(state, subs, w, h) catch null;
 }
 
-/// Tiles the background and composites the (premultiplied) subtitle bitmap on
-/// top (`PIL.Image.composite(subs_image, image, subs_image)`).
-fn compositePreview(state: *DialogState, gpa: Allocator, subs: []const u8, w: u32, h: u32) ?*c.GdkPixbuf {
+/// Tiles the background and paints the subtitle layer over it with cairo
+/// (`PIL.Image.composite(subs_image, image, subs_image)` of the original).
+/// `subs` is the renderer's premultiplied RGBA output; GDK converts it into
+/// cairo's pixel format.
+fn compositePreview(state: *DialogState, subs: []const u8, w: u32, h: u32) error{CairoFailed}!*c.cairo_surface_t {
+    const width: c_int = @intCast(w);
+    const height: c_int = @intCast(h);
+
+    // Cairo reports failures through the surface/context status (it never
+    // returns null).
+    const surface = c.cairo_image_surface_create(c.CAIRO_FORMAT_RGB24, width, height).?;
+    errdefer c.cairo_surface_destroy(surface);
+    const cr = c.cairo_create(surface).?;
+    defer c.cairo_destroy(cr);
+
+    // Background: the selected pixmap tiled from the top left corner, black
+    // when it cannot be loaded.
     const background_index = c.gtk_drop_down_get_selected(@ptrCast(state.preview_background));
     const background = if (background_index < preview_backgrounds.len)
         color_picker.loadPng(preview_backgrounds[background_index].png)
     else
         null;
     defer if (background) |pixbuf| c.g_object_unref(@ptrCast(pixbuf));
-
-    const pixbuf = c.gdk_pixbuf_new(c.GDK_COLORSPACE_RGB, gtk.TRUE, 8, @intCast(w), @intCast(h)) orelse return null;
-    errdefer c.g_object_unref(@ptrCast(pixbuf));
-
-    const rowstride: usize = @intCast(c.gdk_pixbuf_get_rowstride(pixbuf));
-    const pixels = c.gdk_pixbuf_get_pixels(pixbuf);
-    const channels: usize = @intCast(c.gdk_pixbuf_get_n_channels(pixbuf));
-    const data = pixels[0 .. rowstride * h];
-
-    // Background: sampled from the tiled pixmap, or black when it is missing.
-    var bg_width: usize = 0;
-    var bg_height: usize = 0;
-    var bg_rowstride: usize = 0;
-    var bg_channels: usize = 0;
-    var bg_data: []const u8 = &.{};
-    if (background) |bg| {
-        bg_width = @intCast(c.gdk_pixbuf_get_width(bg));
-        bg_height = @intCast(c.gdk_pixbuf_get_height(bg));
-        bg_rowstride = @intCast(c.gdk_pixbuf_get_rowstride(bg));
-        bg_channels = @intCast(c.gdk_pixbuf_get_n_channels(bg));
-        const raw = c.gdk_pixbuf_get_pixels(bg);
-        if (bg_width > 0 and bg_height > 0 and bg_rowstride > 0) {
-            bg_data = raw[0 .. bg_rowstride * bg_height];
-        }
+    if (background) |pixbuf| {
+        c.gdk_cairo_set_source_pixbuf(cr, pixbuf, 0, 0);
+        c.cairo_pattern_set_extend(c.cairo_get_source(cr), c.CAIRO_EXTEND_REPEAT);
+    } else {
+        c.cairo_set_source_rgb(cr, 0, 0, 0);
     }
+    c.cairo_paint(cr);
 
-    var y: usize = 0;
-    while (y < h) : (y += 1) {
-        var x: usize = 0;
-        while (x < w) : (x += 1) {
-            var color = [3]u8{ 0, 0, 0 };
-            if (bg_data.len > 0) {
-                const sx = x % bg_width;
-                const sy = y % bg_height;
-                const offset = sy * bg_rowstride + sx * bg_channels;
-                color = .{ bg_data[offset], bg_data[offset + 1], bg_data[offset + 2] };
-            }
+    // The subtitle layer. The bytes are only borrowed: the texture dies in
+    // this function, before the caller frees `subs`.
+    const bytes = c.g_bytes_new_static(subs.ptr, subs.len).?;
+    defer c.g_bytes_unref(bytes);
+    const texture = c.gdk_memory_texture_new(width, height, c.GDK_MEMORY_R8G8B8A8_PREMULTIPLIED, bytes, @as(usize, w) * 4).?;
+    defer c.g_object_unref(@ptrCast(texture));
+    const layer = c.cairo_image_surface_create(c.CAIRO_FORMAT_ARGB32, width, height).?;
+    defer c.cairo_surface_destroy(layer);
+    if (c.cairo_surface_status(layer) != c.CAIRO_STATUS_SUCCESS) return error.CairoFailed;
+    c.gdk_texture_download(texture, c.cairo_image_surface_get_data(layer), @intCast(c.cairo_image_surface_get_stride(layer)));
+    c.cairo_surface_mark_dirty(layer);
+    c.cairo_set_source_surface(cr, layer, 0, 0);
+    c.cairo_paint(cr);
 
-            const index = (y * w + x) * 4;
-            const mask: u32 = subs[index + 3];
-            if (mask != 0) {
-                const inverse: u32 = 255 - mask;
-                inline for (0..3) |channel| {
-                    // Premultiplied source over an opaque destination.
-                    const value: u32 = @as(u32, subs[index + channel]) + color[channel] * inverse / 255;
-                    color[channel] = @intCast(@min(value, 255));
-                }
-            }
-
-            const offset = y * rowstride + x * channels;
-            data[offset] = color[0];
-            data[offset + 1] = color[1];
-            data[offset + 2] = color[2];
-            if (channels > 3) data[offset + 3] = 255;
-        }
-    }
-    _ = gpa;
-    return pixbuf;
+    if (c.cairo_status(cr) != c.CAIRO_STATUS_SUCCESS) return error.CairoFailed;
+    c.cairo_surface_flush(surface);
+    return surface;
 }
 
 fn drawPreview(
@@ -1116,12 +1097,12 @@ fn drawPreview(
 
     if (state.preview_size[0] != width or state.preview_size[1] != height) {
         state.preview_size = .{ width, height };
-        if (state.preview_pixbuf) |old| c.g_object_unref(@ptrCast(old));
-        state.preview_pixbuf = renderPreview(state, width, height);
+        if (state.preview_surface) |old| c.cairo_surface_destroy(old);
+        state.preview_surface = renderPreview(state, width, height);
     }
 
-    if (state.preview_pixbuf) |pixbuf| {
-        c.gdk_cairo_set_source_pixbuf(cr, pixbuf, 0, 0);
+    if (state.preview_surface) |surface| {
+        c.cairo_set_source_surface(cr, surface, 0, 0);
         c.cairo_paint(cr);
         return;
     }
