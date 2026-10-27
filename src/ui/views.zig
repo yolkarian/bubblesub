@@ -133,8 +133,10 @@ pub const ViewManager = struct {
         }
         try options.put("gui.visibility", map);
 
+        // `put` takes ownership of the string; the option tree frees it when
+        // the value is replaced or the configuration goes away.
         const view_name = try gpa.dupe(u8, self.current.name());
-        defer gpa.free(view_name);
+        errdefer gpa.free(view_name);
         try options.put("view.current", .{ .string = view_name });
     }
 };

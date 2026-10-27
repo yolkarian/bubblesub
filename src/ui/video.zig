@@ -454,10 +454,10 @@ pub const Video = struct {
         c.gtk_widget_set_valign(controller, c.GTK_ALIGN_START);
 
         const volume = buildVolumeControl(app);
-        errdefer if (c.gtk_widget_get_parent(volume.widget) != null) c.gtk_widget_unparent(volume.widget);
+        errdefer gtk.detach(volume.widget);
 
         const playback = buildPlaybackButtons(app);
-        errdefer if (c.gtk_widget_get_parent(playback.widget) != null) c.gtk_widget_unparent(playback.widget);
+        errdefer gtk.detach(playback.widget);
 
         const container = c.gtk_box_new(c.GTK_ORIENTATION_HORIZONTAL, 4);
         gtk.setName(container, "video-container");
@@ -511,7 +511,7 @@ pub const Video = struct {
         // The preview is a child of the container: detach it first so its
         // widget does not die with the root box.
         self.preview.destroy();
-        if (c.gtk_widget_get_parent(self.widget) != null) c.gtk_widget_unparent(self.widget);
+        gtk.detach(self.widget);
         gpa.destroy(self);
     }
 

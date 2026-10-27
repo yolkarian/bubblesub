@@ -245,7 +245,21 @@ pub const SubsGrid = struct {
         list.item_modified.disconnectAll(self);
         _ = c.g_signal_handlers_disconnect_matched(@ptrCast(self.selection), c.G_SIGNAL_MATCH_DATA, 0, 0, null, null, @ptrCast(self));
 
-        if (self.subs_menu) |button| button.destroy();
+        if (self.subs_menu) |button| {
+            button.destroy();
+            // `onGridWidgetDestroyed` also runs when the widget tree goes
+            // away; it must not see (and destroy) a freed button.
+            self.subs_menu = null;
+            self.context_popover = null;
+        }
+        // Detach the grid's own `destroy` handler before the tree is torn
+        // down: this destroy() already did the work the handler exists for.
+        _ = c.g_signal_handlers_disconnect_matched(self.widget, c.G_SIGNAL_MATCH_DATA, 0, 0, null, null, @ptrCast(self));
+        // Tear the widget tree down while every cell, column and factory is
+        // still alive: finalizing the drawing areas runs their destroy
+        // functions, which walk `self.cells`.
+        gtk.detach(self.widget);
+
         if (self.header_group) |group| c.g_object_unref(@ptrCast(group));
         self.rows_scratch.deinit(self.app.gpa);
         self.cells.deinit(self.app.gpa);

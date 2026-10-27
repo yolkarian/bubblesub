@@ -1448,7 +1448,7 @@ test "msgpack encoding" {
         0x7f, // 127
         0xff, // -1
         0xcd, 0x01, 0x2c, // 300
-        0xa2, 'a',  'b', // "ab"
+        0xa2, 'a', 'b', // "ab"
         0x92, // [2]
     }, bytes);
 }
@@ -1545,6 +1545,14 @@ test "neovim drives the buffer like VimTextEdit" {
     };
     defer session.destroy();
 
+    // A hung neovim would block the whole test suite (and, through the shared
+    // build slot, every other agent), so a watchdog kills the child when the
+    // case table takes longer than the deadline: the blocked read then sees
+    // end-of-stream and the test fails instead of hanging.
+    if (session.child.id) |pid| spawnDeadline(pid, deadline_ms);
+    // Disarms the watchdog on success and on failure alike.
+    defer if (deadline_guard) |flag| flag.store(true, .monotonic);
+
     // The widget only pulls the buffer out of neovim while it is not waiting
     // for the rest of a command (a pending count or prompt makes nvim report
     // `blocking`, and buffer reads then never return). The test mirrors that:
@@ -1579,6 +1587,40 @@ test "neovim drives the buffer like VimTextEdit" {
         };
     }
 }
+
+/// Kills `pid` after `ms` milliseconds unless the test finished first; the
+/// detached thread only touches an atomic flag and the pid, both static, so it
+/// may outlive the session.
+fn spawnDeadline(nvim_pid: std.posix.pid_t, ms: u64) void {
+    const Watchdog = struct {
+        var done: std.atomic.Value(bool) = .init(false);
+        var child_pid: std.posix.pid_t = 0;
+        var deadline: u64 = 0;
+
+        fn run() void {
+            const io = testing.io;
+            var waited: u64 = 0;
+            while (waited < deadline) : (waited += 50) {
+                if (done.load(.monotonic)) return;
+                Io.sleep(io, Io.Duration.fromMilliseconds(50), .awake) catch return;
+            }
+            if (done.load(.monotonic)) return;
+            std.debug.print("neovim test deadline of {d} ms expired; killing nvim\n", .{deadline});
+            std.posix.kill(child_pid, std.posix.SIG.KILL) catch {};
+        }
+    };
+    Watchdog.child_pid = nvim_pid;
+    Watchdog.deadline = ms;
+    const deadline_thread = std.Thread.spawn(.{}, Watchdog.run, .{}) catch return;
+    deadline_thread.detach();
+    deadline_guard = &Watchdog.done;
+}
+
+/// Set by [`spawnDeadline`]: the flag the test flips when it is done.
+var deadline_guard: ?*std.atomic.Value(bool) = null;
+
+/// Test deadline for the neovim-backed cases (ms).
+const deadline_ms: u64 = 120_000;
 
 /// Mirrors [`VimTextEdit.syncUi`] without a widget: when neovim is not
 /// blocking, reads the buffer and the cursor into the recorded state and

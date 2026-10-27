@@ -64,7 +64,7 @@ pub const StatusBar = struct {
         self.app.api.subs.selection_changed.disconnectAll(self);
         self.app.api.playback.current_pts_changed.disconnectAll(self);
         self.app.api.audio_view.selection_changed.disconnectAll(self);
-        if (c.gtk_widget_get_parent(self.widget) != null) c.gtk_widget_unparent(self.widget);
+        gtk.detach(self.widget);
         gpa.destroy(self);
     }
 

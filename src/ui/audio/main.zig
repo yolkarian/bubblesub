@@ -181,9 +181,7 @@ pub const Audio = struct {
         self.timeline.destroy();
         self.slider.destroy();
         self.video_preview.destroy();
-        if (c.gtk_widget_get_parent(@ptrCast(@alignCast(self.splitter))) != null) {
-            c.gtk_widget_unparent(@ptrCast(@alignCast(self.splitter)));
-        }
+        gtk.detach(@ptrCast(@alignCast(self.splitter)));
         gpa.destroy(self);
     }
 

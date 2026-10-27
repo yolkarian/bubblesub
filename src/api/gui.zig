@@ -481,6 +481,11 @@ pub const GuiApi = struct {
         try impl.vtable.showSearch(impl.ctx, replace);
     }
 
+    /// Whether a GUI implementation is installed (`set_main_window` ran).
+    pub fn hasImpl(self: *const GuiApi) bool {
+        return self.impl != null;
+    }
+
     /// Repeats the last search; `false` when nothing was found.
     pub fn searchRepeat(self: *GuiApi, reverse: bool) !bool {
         const impl = self.impl orelse return error.GuiUnavailable;

@@ -66,7 +66,7 @@ pub const AudioTimeline = struct {
         a.playback.current_pts_changed.disconnectAll(self);
 
         self.drag.deinit();
-        if (c.gtk_widget_get_parent(self.area) != null) c.gtk_widget_unparent(self.area);
+        gtk.detach(self.area);
         self.app.gpa.destroy(self);
     }
 

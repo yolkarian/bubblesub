@@ -265,10 +265,13 @@ pub const Console = struct {
         self.app.api.gui.terminated.disconnectAll(self);
         self.app.api.cfg.opt.changed.disconnectAll(self);
         self.storeHistory();
+        // Unparent the widget tree before the bookkeeping dies: the widgets'
+        // `::destroy` handlers run during the teardown and must find `self`
+        // intact.
+        gtk.detach(self.container);
         if (self.compl) |*compl| compl.deinit(gpa);
         for (self.history.items) |item| gpa.free(item);
         self.history.deinit(gpa);
-        if (c.gtk_widget_get_parent(self.container) != null) c.gtk_widget_unparent(self.container);
         gpa.destroy(self);
     }
 
@@ -453,12 +456,13 @@ pub const Console = struct {
         const start = if (total > MAX_HISTORY_ENTRIES) total - MAX_HISTORY_ENTRIES else 0;
 
         var list: cfg.Value = .{ .list = .empty };
-        defer list.deinit(gpa);
         for (self.history.items[start..]) |item| {
             const copy = gpa.dupe(u8, item) catch continue;
             list.list.append(gpa, .{ .string = copy }) catch gpa.free(copy);
         }
-        self.app.cfg.opt.put("gui.console_history", list) catch {};
+        // `put` takes ownership of the value; only a failed write leaves the
+        // list with us.
+        self.app.cfg.opt.put("gui.console_history", list) catch list.deinit(gpa);
     }
 
     /// `ConsoleInput._on_return_press`.
@@ -480,14 +484,9 @@ pub const Console = struct {
         self.history.append(gpa, copy) catch gpa.free(copy);
         self.history_pos = self.history.items.len;
 
-        // `parse_cmdline` errors are logged; otherwise each command runs.
-        const invocations = self.app.api.cmd.parseCmdlineLogged(text);
-        if (invocations.len == 0 and self.app.api.cmd.lastMessage().len > 0) {
-            self.app.api.log.err("{s}", .{self.app.api.cmd.lastMessage()});
-        }
-        for (invocations) |*invocation| {
-            _ = self.app.api.cmd.runInvocation(invocation);
-        }
+        // `parse_cmdline` errors are logged; otherwise each command is
+        // scheduled (`api.cmd.run` → `asyncio.ensure_future`).
+        self.app.api.cmd.runCmdline(text);
 
         gtk.setEditableText(self.entry, "");
         self.edited = false;

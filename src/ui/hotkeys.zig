@@ -426,7 +426,19 @@ pub const Hotkeys = struct {
             return;
         };
 
-        // Remove an existing binding for the same context+shortcut first.
+        // Parse the command line first to report configuration errors early,
+        // exactly like `_set_hotkey`: a command line that does not parse is
+        // logged and leaves the existing binding untouched.
+        if (cmdline) |text| {
+            const invocations = self.api.cmd.parseCmdline(text) catch |err| {
+                const message = self.api.cmd.lastMessage();
+                self.api.log.err("{s}", .{if (message.len > 0) message else @errorName(err)});
+                return;
+            };
+            self.api.cmd.freeInvocations(invocations);
+        }
+
+        // Remove an existing binding for the same context+shortcut.
         var i: usize = 0;
         while (i < self.bindings.items.len) {
             const existing = self.bindings.items[i];
@@ -440,15 +452,15 @@ pub const Hotkeys = struct {
         }
 
         const text = cmdline orelse return;
-        // Parse the command line here to report configuration errors early,
-        // exactly like `_set_hotkey` (`parse_cmdline` + log on error).
-        _ = self.api.cmd.parseCmdlineLogged(text);
-
+        const shortcut_copy = try self.gpa.dupe(u8, shortcut_text);
+        errdefer self.gpa.free(shortcut_copy);
+        const cmdline_copy = try self.gpa.dupe(u8, text);
+        errdefer self.gpa.free(cmdline_copy);
         try self.bindings.append(self.gpa, .{
-            .shortcut_text = try self.gpa.dupe(u8, shortcut_text),
+            .shortcut_text = shortcut_copy,
             .key = key,
             .context = context,
-            .cmdline = try self.gpa.dupe(u8, text),
+            .cmdline = cmdline_copy,
         });
     }
 

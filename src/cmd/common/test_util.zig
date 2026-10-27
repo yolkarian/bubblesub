@@ -50,6 +50,15 @@ pub const FakeGui = struct {
     move_position: ?usize = null,
     /// Indexes `askMovePosition` last received (refilled on every call).
     move_indexes: std.ArrayListUnmanaged(usize) = .empty,
+    /// Answer `searchRepeat` gives (`false` = nothing found).
+    search_repeat_found: bool = false,
+    /// `(title, text)` of every `messageBox` call, in order.
+    notices: std.ArrayListUnmanaged(Notice) = .empty,
+
+    pub const Notice = struct {
+        title: []u8,
+        text: []u8,
+    };
 
     pub const NumberRequest = struct {
         title: []const u8,
@@ -63,6 +72,11 @@ pub const FakeGui = struct {
         self.time_requests.deinit(self.gpa);
         self.number_requests.deinit(self.gpa);
         self.move_indexes.deinit(self.gpa);
+        for (self.notices.items) |notice| {
+            self.gpa.free(notice.title);
+            self.gpa.free(notice.text);
+        }
+        self.notices.deinit(self.gpa);
         if (self.clipboard_written) |text| self.gpa.free(text);
         if (self.dialog_directory) |dir| self.gpa.free(dir);
         if (self.save_file_name) |name| self.gpa.free(name);
@@ -134,12 +148,17 @@ pub const FakeGui = struct {
         buttons: []const api.MessageButton,
         default: api.MessageButton,
     ) ?api.MessageButton {
-        _ = ctx;
-        _ = title;
-        _ = text;
         _ = buttons;
-        _ = default;
-        return null;
+        const self = cast(ctx);
+        const title_copy = self.gpa.dupe(u8, title) catch return null;
+        errdefer self.gpa.free(title_copy);
+        const text_copy = self.gpa.dupe(u8, text) catch return null;
+        self.notices.append(self.gpa, .{ .title = title_copy, .text = text_copy }) catch {
+            self.gpa.free(title_copy);
+            self.gpa.free(text_copy);
+            return null;
+        };
+        return default;
     }
 
     fn openFile(
@@ -218,9 +237,8 @@ pub const FakeGui = struct {
     }
 
     fn searchRepeat(ctx: *anyopaque, reverse: bool) !bool {
-        _ = ctx;
         _ = reverse;
-        return false;
+        return cast(ctx).search_repeat_found;
     }
 
     fn askShift(ctx: *anyopaque, gpa: Allocator) ?api.ShiftRequest {

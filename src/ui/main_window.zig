@@ -110,7 +110,9 @@ pub const MainWindow = struct {
         const video = try Video.create(app);
         errdefer video.destroy();
 
-        const menu_bar = try menu.MenuBar.create(gpa, app.api, &app.theme);
+        // The action group of the menu lives on the window, so the bar is
+        // created after the window exists.
+        const menu_bar = try menu.MenuBar.create(gpa, app.api, &app.theme, window);
         errdefer menu_bar.destroy();
 
         self.* = .{
@@ -211,6 +213,18 @@ pub const MainWindow = struct {
         try app.api.subs.loaded.connect(gpa, self, onSubsLoaded);
         try app.api.cmd.commands_loaded.connect(gpa, self, onCommandsLoaded);
         try app.api.cfg.opt.changed.connect(gpa, self, onOptionsChanged);
+        // Menu sensitivity: every popover of the menu bar re-checks the
+        // commands when it opens (`_on_menu_about_to_show`), and the signals
+        // that can flip a command's state while a menu is already open
+        // refresh it again.
+        try app.api.subs.selection_changed.connect(gpa, self, onMenuStateChanged);
+        try app.api.subs.saved.connect(gpa, self, onMenuStateChangedVoid);
+        try app.api.playback.state_changed.connect(gpa, self, onMenuStateChangedPlayback);
+        try app.api.playback.pause_changed.connect(gpa, self, onMenuStateChangedBool);
+        try app.api.video.stream_loaded.connect(gpa, self, onMenuStateChangedVideoStream);
+        try app.api.video.stream_unloaded.connect(gpa, self, onMenuStateChangedVideoStream);
+        try app.api.audio.stream_loaded.connect(gpa, self, onMenuStateChangedAudioStream);
+        try app.api.audio.stream_unloaded.connect(gpa, self, onMenuStateChangedAudioStream);
         try app.api.cfg.hotkeys.changed.connect(gpa, self, onHotkeyChanged);
         try app.api.cfg.hotkeys.added.connect(gpa, self, onHotkeyChanged);
         try app.api.cfg.hotkeys.deleted.connect(gpa, self, onHotkeyChanged);
@@ -232,12 +246,26 @@ pub const MainWindow = struct {
         self.app.api.subs.loaded.disconnectAll(self);
         self.app.api.cmd.commands_loaded.disconnectAll(self);
         self.app.api.cfg.opt.changed.disconnectAll(self);
+        self.app.api.subs.selection_changed.disconnectAll(self);
+        self.app.api.subs.saved.disconnectAll(self);
+        self.app.api.playback.state_changed.disconnectAll(self);
+        self.app.api.playback.pause_changed.disconnectAll(self);
+        self.app.api.video.stream_loaded.disconnectAll(self);
+        self.app.api.video.stream_unloaded.disconnectAll(self);
+        self.app.api.audio.stream_loaded.disconnectAll(self);
+        self.app.api.audio.stream_unloaded.disconnectAll(self);
         self.app.api.cfg.hotkeys.changed.disconnectAll(self);
         self.app.api.cfg.hotkeys.added.disconnectAll(self);
         self.app.api.cfg.hotkeys.deleted.disconnectAll(self);
 
         self.hotkeys.deinit();
         gpa.destroy(self.hotkeys);
+
+        // Drop the focus before any panel goes away: `GtkRoot` holds a weak
+        // reference to the focused widget, and a window torn down with a
+        // focus widget that some panel already freed would unparent the freed
+        // pointer during `gtk_window_destroy`.
+        c.gtk_root_set_focus(@ptrCast(self.window), null);
 
         self.console.destroy();
         self.status_bar.destroy();
@@ -344,17 +372,28 @@ pub const MainWindow = struct {
     pub fn storeFonts(self: *MainWindow) void {
         const gpa = self.app.gpa;
         const font = self.app.theme.font orelse return;
+        // `put` takes ownership of the string.
         const text = font.toOwnedString(gpa) catch return;
-        defer gpa.free(text);
-        self.app.cfg.opt.put("gui.fonts.main", .{ .string = text }) catch {};
+        self.app.cfg.opt.put("gui.fonts.main", .{ .string = text }) catch gpa.free(text);
     }
 
     /// `closeEvent`: confirm unsaved changes once, then quit.
     pub fn requestClose(self: *MainWindow) void {
         switch (self.closing) {
             .confirmed => {
+                // Qt's `event.accept()` closes the window and quits the
+                // application; the widgets then die with the window. GTK
+                // would finalize every child here, so the panels could no
+                // longer unparent (and free) their own widgets in
+                // `MainWindow.destroy`. Quit the main loop instead and let
+                // the orderly `destroy` path tear the window down after
+                // `g_application_run` returned.
                 self.app.api.gui.terminated.emit({});
-                c.gtk_window_destroy(gtk.asWindow(self.window));
+                if (c.gtk_window_get_application(gtk.asWindow(self.window))) |application| {
+                    c.g_application_quit(@ptrCast(application));
+                } else {
+                    c.gtk_window_destroy(gtk.asWindow(self.window));
+                }
             },
             .waiting_for_confirmation => {},
             .ready => {
@@ -454,6 +493,31 @@ fn onEndUpdate(ctx: *MainWindow) void {
 
 fn onSubsLoaded(ctx: *MainWindow) void {
     ctx.updateTitle();
+    ctx.menu_bar.refreshSensitivity();
+}
+
+fn onMenuStateChanged(ctx: *MainWindow, _: api.SelectionChange) void {
+    ctx.menu_bar.refreshSensitivity();
+}
+
+fn onMenuStateChangedVoid(ctx: *MainWindow) void {
+    ctx.menu_bar.refreshSensitivity();
+}
+
+fn onMenuStateChangedPlayback(ctx: *MainWindow, _: api.PlaybackState) void {
+    ctx.menu_bar.refreshSensitivity();
+}
+
+fn onMenuStateChangedBool(ctx: *MainWindow, _: bool) void {
+    ctx.menu_bar.refreshSensitivity();
+}
+
+fn onMenuStateChangedVideoStream(ctx: *MainWindow, _: *api.VideoStream) void {
+    ctx.menu_bar.refreshSensitivity();
+}
+
+fn onMenuStateChangedAudioStream(ctx: *MainWindow, _: *api.AudioStream) void {
+    ctx.menu_bar.refreshSensitivity();
 }
 
 fn onCommandsLoaded(ctx: *MainWindow) void {

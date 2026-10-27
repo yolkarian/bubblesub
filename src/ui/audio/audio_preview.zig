@@ -496,7 +496,7 @@ pub const AudioPreview = struct {
         if (self.pixels.len > 0) gpa.free(self.pixels);
         self.notifier.release();
 
-        if (c.gtk_widget_get_parent(self.area) != null) c.gtk_widget_unparent(self.area);
+        gtk.detach(self.area);
         gpa.destroy(self);
     }
 

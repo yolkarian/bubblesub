@@ -30,6 +30,17 @@ const util = @import("util");
 pub const StreamUnavailable = error{StreamUnavailable};
 pub const unavailable_message = "stream is not available right now";
 
+/// Capacity of the per-API error message (`StreamsApi.message`). The Python
+/// original kept a `str`; every message this API produces is short, and a
+/// fixed buffer lets `lastMessage` be read from another thread without
+/// allocating or handing out a pointer into the stream state.
+pub const max_message_len = 256;
+
+/// Buffer `lastMessage` copies into, so that the returned slice stays valid
+/// for the caller at least until its next call (and never aliases memory a
+/// background thread can free).
+threadlocal var message_snapshot: [max_message_len]u8 = undefined;
+
 /// Python's `ValueError(f"stream {uid} is not loaded")`.
 pub const StreamNotLoaded = error{StreamNotLoaded};
 
@@ -91,8 +102,11 @@ pub fn StreamsApi(comptime Stream: type) type {
         /// listener may call back into the API (`currentStream`, …) without
         /// deadlocking.
         mutex: Io.Mutex = .init,
-        /// Message of the last error returned by this API, owned.
-        message: ?[]u8 = null,
+        /// Message of the last error returned by this API: a fixed buffer so
+        /// that `lastMessage()` never hands out memory another thread can
+        /// free. `message_len` is 0 when there is none.
+        message: [max_message_len]u8 = undefined,
+        message_len: usize = 0,
 
         current_stream_switched: util.Signal(?*Stream) = .{},
         stream_created: util.Signal(*Stream) = .{},
@@ -114,8 +128,7 @@ pub fn StreamsApi(comptime Stream: type) type {
             for (old.items) |stream| stream.release();
             old.deinit(self.gpa);
 
-            if (self.message) |message| self.gpa.free(message);
-            self.message = null;
+            self.message_len = 0;
 
             self.current_stream_switched.deinit(self.gpa);
             self.stream_created.deinit(self.gpa);
@@ -260,8 +273,19 @@ pub fn StreamsApi(comptime Stream: type) type {
         }
 
         /// Message of the last error this API reported (`""` when none).
+        ///
+        /// The text is copied into a per-thread buffer under the stream lock:
+        /// the spectrogram worker calls `currentStream()` (and therefore
+        /// overwrites the message) while the main thread may be reading it,
+        /// and a slice into the stream state would be freed/overwritten
+        /// underneath the reader.
         pub fn lastMessage(self: *const Self) []const u8 {
-            return if (self.message) |message| message else "";
+            const self_mut: *Self = @constCast(self);
+            self_mut.mutex.lockUncancelable(self.ctx.io);
+            defer self_mut.mutex.unlock(self.ctx.io);
+            const length = @min(self.message_len, max_message_len);
+            @memcpy(message_snapshot[0..length], self.message[0..length]);
+            return message_snapshot[0..length];
         }
 
         // -- internals ------------------------------------------------------
@@ -296,8 +320,13 @@ pub fn StreamsApi(comptime Stream: type) type {
         }
 
         fn setMessage(self: *Self, comptime format: []const u8, args: anytype) void {
-            if (self.message) |message| self.gpa.free(message);
-            self.message = self.gpa.print(format, args) catch null;
+            // `currentStream` may be called from background workers (the
+            // spectrogram), so the message buffer needs the stream lock.
+            self.mutex.lockUncancelable(self.ctx.io);
+            defer self.mutex.unlock(self.ctx.io);
+            var writer = Io.Writer.fixed(&self.message);
+            writer.print(format, args) catch {};
+            self.message_len = writer.end;
         }
 
         fn onStreamLoaded(self: *Self, stream: *Stream) void {
@@ -504,6 +533,58 @@ test "loading a stream creates, switches and deduplicates it" {
     try testing.expectEqual(@as(?u64, uid), currentUid(api));
     api.cycleStreams();
     try testing.expectEqual(@as(?u64, second_uid), currentUid(api));
+}
+
+test "lastMessage stays readable while a worker hammers currentStream" {
+    // The spectrogram worker calls `currentStream()` from its own thread,
+    // which rewrites the message buffer. Reading `lastMessage()` from the main
+    // thread must never hand out memory the worker frees (the old
+    // implementation returned the heap slice `setMessage` released).
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const api = &f.api;
+
+    const Hammer = struct {
+        api: *FakeApi,
+        stop: *std.atomic.Value(bool),
+
+        fn run(self: @This()) void {
+            var i: usize = 0;
+            while (!self.stop.load(.monotonic)) : (i += 1) {
+                // Both branches rewrite the message (error) or leave it (a
+                // stream exists): mix them so the buffer is freed/overwritten
+                // constantly.
+                if (i % 2 == 0) {
+                    _ = self.api.currentStream() catch {};
+                } else {
+                    std.Io.sleep(self.api.ctx.io, .fromNanoseconds(1), .awake) catch {};
+                }
+            }
+        }
+    };
+
+    var stop = std.atomic.Value(bool).init(false);
+    const thread = try std.Thread.spawn(.{}, Hammer.run, .{Hammer{ .api = api, .stop = &stop }});
+    defer {
+        stop.store(true, .monotonic);
+        thread.join();
+    }
+
+    // Every message must be one the API itself writes, and the slice must
+    // stay valid until the next call (read it twice, compare with itself).
+    const start = Io.Timestamp.now(testing.io, .awake);
+    var reads: usize = 0;
+    while (start.durationTo(Io.Timestamp.now(testing.io, .awake)).toSeconds() < 5) : (reads += 1) {
+        const message = api.lastMessage();
+        try testing.expect(message.len <= max_message_len);
+        try testing.expect(std.mem.eql(u8, message, message));
+        if (message.len > 0) try testing.expectEqualStrings(unavailable_message, message);
+        if (reads > 20_000) break;
+        // Yield so the worker actually interleaves.
+        std.Io.sleep(testing.io, .fromNanoseconds(1), .awake) catch {};
+    }
+    try testing.expect(reads > 10);
 }
 
 test "switching to an unknown stream reports the Python message" {

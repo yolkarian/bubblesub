@@ -322,7 +322,7 @@ pub const VideoPreview = struct {
         self.notifier.release();
         if (self.pixels.len > 0) gpa.free(self.pixels);
         if (self.argb.len > 0) gpa.free(self.argb);
-        if (c.gtk_widget_get_parent(self.area) != null) c.gtk_widget_unparent(self.area);
+        gtk.detach(self.area);
         gpa.destroy(self);
     }
 

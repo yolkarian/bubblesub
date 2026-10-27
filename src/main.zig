@@ -84,6 +84,8 @@ const Startup = struct {
     /// The plugin host: owns the loaded user plugins and their menu. Created
     /// with the API, reloaded by the command reload hook.
     plugins: ?*plugin.Host = null,
+    /// GLib main-loop dispatcher handed to the API; freed after the API.
+    dispatcher: ?*gtk.IdleDispatcher = null,
     started: bool = false,
 };
 
@@ -211,6 +213,7 @@ fn onStartup(_: ?*c.GObject, data: ?*anyopaque) callconv(.c) void {
 
     const dispatcher = gpa.create(gtk.IdleDispatcher) catch @panic("out of memory");
     dispatcher.* = gtk.IdleDispatcher.init(gpa);
+    state.dispatcher = dispatcher;
 
     state.api.init(.{
         .gpa = gpa,
@@ -350,6 +353,10 @@ fn destroy(state: *Startup) void {
         state.plugins = null;
     }
     state.api.deinit();
+    if (state.dispatcher) |dispatcher| {
+        state.gpa.destroy(dispatcher);
+        state.dispatcher = null;
+    }
     state.config.deinit();
     if (state.config_dir) |dir| state.gpa.free(dir);
     if (state.cache_dir) |dir| state.gpa.free(dir);

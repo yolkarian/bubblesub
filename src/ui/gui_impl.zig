@@ -109,7 +109,10 @@ pub const GuiImpl = struct {
             return;
         };
         try app.theme.apply(app.gpa, kind);
-        app.cfg.opt.put("gui.current_theme", .{ .string = kind.name() }) catch {};
+        // `put` takes ownership: `kind.name()` is a static string, so it has
+        // to be copied before it enters the option tree.
+        const name_copy = app.gpa.dupe(u8, kind.name()) catch return;
+        app.cfg.opt.put("gui.current_theme", .{ .string = name_copy }) catch app.gpa.free(name_copy);
     }
 
     // --- message and file dialogs --------------------------------------

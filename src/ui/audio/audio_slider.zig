@@ -61,7 +61,7 @@ pub const AudioSlider = struct {
         self.detachEvents();
 
         self.drag.deinit();
-        if (c.gtk_widget_get_parent(self.area) != null) c.gtk_widget_unparent(self.area);
+        gtk.detach(self.area);
         self.app.gpa.destroy(self);
     }
 

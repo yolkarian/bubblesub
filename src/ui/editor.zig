@@ -315,7 +315,7 @@ const EditableCombo = struct {
     }
 
     fn destroy(self: *EditableCombo) void {
-        if (c.gtk_widget_get_parent(self.row) != null) c.gtk_widget_unparent(self.row);
+        gtk.detach(self.row);
         self.gpa.destroy(self);
     }
 
@@ -542,7 +542,7 @@ pub const Editor = struct {
         self.duration_time.destroy();
         gpa.destroy(self.text_edit);
         gpa.destroy(self.note_edit);
-        if (c.gtk_widget_get_parent(self.widget) != null) c.gtk_widget_unparent(self.widget);
+        gtk.detach(self.widget);
         gpa.destroy(self);
     }
 
@@ -671,11 +671,15 @@ pub const Editor = struct {
         const font = themes.Font{ .family = current.family, .point_size = size };
         if (edit == self.text_edit) self.text_font = font else self.note_font = font;
         applyFont(edit, font);
+        // `put` takes ownership of the string value (the option tree frees it
+        // when it is replaced), so the font text is handed over, not copied.
         const text = font.toOwnedString(self.app.gpa) catch return;
-        defer self.app.gpa.free(text);
-        const path = std.fmt.allocPrint(self.app.gpa, "gui.fonts.{s}", .{name}) catch return;
+        const path = std.fmt.allocPrint(self.app.gpa, "gui.fonts.{s}", .{name}) catch {
+            self.app.gpa.free(text);
+            return;
+        };
         defer self.app.gpa.free(path);
-        self.app.cfg.opt.put(path, .{ .string = text }) catch {};
+        self.app.cfg.opt.put(path, .{ .string = text }) catch self.app.gpa.free(text);
     }
 
     // -- model → widgets ---------------------------------------------------

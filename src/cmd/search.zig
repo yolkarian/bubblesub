@@ -31,6 +31,8 @@ const Allocator = std.mem.Allocator;
 const api = @import("api");
 const fmt = @import("fmt");
 
+const cfg = @import("cfg");
+const cmd = @import("root.zig");
 const search_regex = @import("search_regex.zig");
 
 /// `MAX_HISTORY_ENTRIES`.
@@ -411,9 +413,24 @@ fn searchRepeatEnabled(ctx: *api.Context) bool {
     };
 }
 
+/// `SearchRepeat.run`: like the Python command it reports a failed repeat in a
+/// message box (`show_notice`), and only logs when there is no GUI to show the
+/// notice with (headless command runs and tests).
 fn searchRepeatRun(ctx: *api.Context) anyerror!void {
-    const found = try ctx.api.gui.searchRepeat(ctx.flag("reverse"));
-    if (!found) ctx.api.log.info("no occurences found.", .{});
+    const found = ctx.api.gui.searchRepeat(ctx.flag("reverse")) catch |err| switch (err) {
+        error.GuiUnavailable => {
+            ctx.api.log.info("no occurences found.", .{});
+            return;
+        },
+        else => return err,
+    };
+    if (found) return;
+
+    if (ctx.api.gui.hasImpl()) {
+        _ = ctx.api.gui.messageBox("Search", "No occurences found.", &.{.ok}, .ok);
+    } else {
+        ctx.api.log.info("no occurences found.", .{});
+    }
 }
 
 pub const search: api.Command = .{
@@ -598,6 +615,30 @@ test "search history drives search-repeat availability" {
     try testing.expectEqual(SearchMode.text, options.mode);
     try testing.expect(!options.case_sensitive);
     try testing.expect(!options.use_regexes);
+}
+
+test "search-repeat shows the notice in a message box" {
+    var f: cmd_test_util.Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    // The command is only enabled when a search ran before.
+    var history: cfg.yaml.Value = .{ .list = .empty };
+    try history.list.append(testing.allocator, try cfg.yaml.initString(testing.allocator, "foo"));
+    try f.api.cfg.opt.put("search.history", history);
+    try cmd.registerCore(&f.api);
+
+    // Nothing found: the user gets the Python `show_notice` text.
+    f.gui.search_repeat_found = false;
+    try testing.expect(try f.api.cmd.runCmdlineSync("search-repeat --below"));
+    try testing.expectEqual(@as(usize, 1), f.gui.notices.items.len);
+    try testing.expectEqualStrings("Search", f.gui.notices.items[0].title);
+    try testing.expectEqualStrings("No occurences found.", f.gui.notices.items[0].text);
+
+    // A successful repeat stays silent.
+    f.gui.search_repeat_found = true;
+    try testing.expect(try f.api.cmd.runCmdlineSync("search-repeat --below"));
+    try testing.expectEqual(@as(usize, 1), f.gui.notices.items.len);
 }
 
 test "search commands are declared like the Python ones" {

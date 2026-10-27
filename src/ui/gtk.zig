@@ -193,6 +193,40 @@ pub fn removeCss(provider: *c.GtkCssProvider) void {
 // Widget construction helpers
 // ---------------------------------------------------------------------------
 
+/// Removes `widget` from its parent, going through the parent's own API.
+///
+/// `gtk_widget_unparent` alone is not enough for containers that keep the
+/// child in a *slot*: `GtkPaned` stores `start_child`/`end_child` next to the
+/// child list, `GtkWindow` stores `child`, and so on. Unparenting the child
+/// directly frees it while the slot still points at it, and the container's
+/// own dispose then calls `gtk_widget_unparent` on the freed pointer (a
+/// `GTK_IS_WIDGET` critical and, with a fresh allocation at that address, a
+/// use-after-free). Clearing the slot also drops the parent's reference; the
+/// caller must therefore be done with the widget.
+pub fn detach(widget: Widget) void {
+    if (widget == null) return;
+    const parent = c.gtk_widget_get_parent(widget);
+    // An unparented widget has nothing to detach; `gtk_widget_unparent` would
+    // be a no-op as well.
+    if (parent == null) return;
+    if (c.g_type_check_instance_is_a(@ptrCast(parent), c.gtk_paned_get_type()) != 0) {
+        const paned: *c.GtkPaned = @ptrCast(@alignCast(parent));
+        if (@as(?*c.GtkWidget, c.gtk_paned_get_start_child(paned)) == @as(?*c.GtkWidget, @ptrCast(widget))) {
+            c.gtk_paned_set_start_child(paned, null);
+            return;
+        }
+        if (@as(?*c.GtkWidget, c.gtk_paned_get_end_child(paned)) == @as(?*c.GtkWidget, @ptrCast(widget))) {
+            c.gtk_paned_set_end_child(paned, null);
+            return;
+        }
+    }
+    if (c.g_type_check_instance_is_a(@ptrCast(parent), c.gtk_window_get_type()) != 0) {
+        c.gtk_window_set_child(@ptrCast(parent), null);
+        return;
+    }
+    c.gtk_widget_unparent(widget);
+}
+
 pub fn box(orientation: c.GtkOrientation, spacing: c_int) Widget {
     return c.gtk_box_new(orientation, spacing);
 }

@@ -65,9 +65,10 @@ if [ "$status" -ne 0 ]; then
     exit 1
 fi
 
-# A clean shutdown must not have logged a crash (the GTK criticals of a
+# A clean shutdown must not have logged a crash, a leak (debug and safe builds
+# check the allocator at exit) or a GLib/GTK critical (the criticals of a
 # half-torn-down widget tree are a bug too, so any of these fail the run).
-if grep -qE "panic|Segmentation|General protection|use-after-free|Gtk-CRITICAL" "$work/log"; then
+if grep -qE "panic: |Segmentation fault|General protection|use-after-free|leaked \[addr|-CRITICAL \*\*" "$work/log"; then
     echo "smoke: crash output in the log" >&2
     cat "$work/log" >&2
     rm -rf "$work"

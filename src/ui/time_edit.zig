@@ -108,7 +108,7 @@ pub const TimeEdit = struct {
 
     /// Unparents the entry and frees the widget state.
     pub fn destroy(self: *TimeEdit) void {
-        if (c.gtk_widget_get_parent(self.entry) != null) c.gtk_widget_unparent(self.entry);
+        gtk.detach(self.entry);
         self.gpa.destroy(self);
     }
 

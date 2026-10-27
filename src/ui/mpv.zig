@@ -277,9 +277,7 @@ pub const MpvWidget = struct {
             self.handle = null;
         }
 
-        if (c.gtk_widget_get_parent(self.area) != null) {
-            c.gtk_widget_unparent(self.area);
-        }
+        gtk.detach(self.area);
         self.relay.release();
         self.app.gpa.destroy(self);
     }
@@ -525,7 +523,10 @@ pub const MpvWidget = struct {
         defer gpa.free(name);
 
         if (paths.len == 0) {
-            var empty_node = mpv.mpv_node{ .format = mpv.MPV_FORMAT_NODE_ARRAY, .u = .{ .list = null } };
+            // mpv dereferences the list even when it is empty: a null
+            // `u.list` crashes inside `mpv_set_property`.
+            var empty_list = mpv.mpv_node_list{ .num = 0, .values = null, .keys = null };
+            var empty_node = mpv.mpv_node{ .format = mpv.MPV_FORMAT_NODE_ARRAY, .u = .{ .list = &empty_list } };
             _ = mpv.mpv_set_property(self.handle, name.ptr, mpv.MPV_FORMAT_NODE, &empty_node);
             return;
         }
@@ -709,8 +710,12 @@ pub const MpvWidget = struct {
         defer gpa.free(timez);
         var seek = [_:null]?[*:0]const u8{ "seek", timez.ptr, "absolute", null };
         _ = mpv.mpv_command(self.handle, @ptrCast(&seek));
-        self.setEnd(request.end);
+        // Unpause first: `setPauseProperty` also updates `api.playback`, whose
+        // `pause_changed` handler clears the region end (`_on_pause_change` in
+        // Python). The end must therefore be installed after the unpause, or
+        // the region would play to the end of the file.
         self.setPauseProperty(false);
+        self.setEnd(request.end);
     }
 
     fn setEnd(self: *Self, end: ?i64) void {
