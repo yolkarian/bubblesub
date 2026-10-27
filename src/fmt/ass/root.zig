@@ -57,6 +57,7 @@ pub const ScriptInfo = file.ScriptInfo;
 
 /// A range of items affected by an insertion or removal.
 pub const Range = list.Range;
+pub const EventHooks = @import("event.zig").EventHooks;
 
 /// Explanation of the last parse failure.
 pub const Diagnostic = errors.Diagnostic;
