@@ -379,7 +379,9 @@ test "invalid user file reports a ConfigError message" {
     const prefix = try std.fmt.allocPrint(testing.allocator, "error loading {s}/" ++ FILE_NAME ++ ": line ", .{root});
     defer testing.allocator.free(prefix);
     try testing.expect(std.mem.startsWith(u8, options.diagnostic.message, prefix));
-    try testing.expect(std.mem.endsWith(u8, options.diagnostic.message, "unexpected end of a flow sequence"));
+    // The reason and position are libyaml's (it reports the end of the
+    // stream, which is the start of the line after the input).
+    try testing.expect(std.mem.endsWith(u8, options.diagnostic.message, "line 2: did not find expected ',' or ']'"));
 }
 
 test "save writes the whole tree and it round-trips" {

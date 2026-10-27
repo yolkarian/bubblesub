@@ -39,7 +39,7 @@ test "the public API promised by the architecture contract is present" {
         for ([_][]const u8{ "kind", "kindName", "deinit", "clone", "eql", "getPtr", "get", "putString", "mergeInto" }) |name| {
             if (!@hasDecl(V, name)) @compileError("Value." ++ name ++ " missing");
         }
-        for ([_][]const u8{ "parse", "emit", "emitAlloc", "resolvePlain", "resolvesToString", "initString" }) |name| {
+        for ([_][]const u8{ "parse", "emitAlloc", "resolvePlain", "resolvesToString", "initString" }) |name| {
             if (!@hasDecl(yaml, name)) @compileError("yaml." ++ name ++ " missing");
         }
         const O = Options;

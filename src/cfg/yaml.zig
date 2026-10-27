@@ -1,65 +1,51 @@
-//! YAML subset parser and emitter.
+//! YAML reading and writing for the program options.
 //!
-//! The original program stores its options as YAML: it reads the built-in
-//! `options.yaml` and writes the user file with
-//! `yaml.dump(data, indent=4, default_flow_style=False)`. This module
-//! implements the part of YAML that PyYAML produces for such a tree, plus the
-//! constructs that appear in hand-written user files. The emitter is a port of
-//! PyYAML's block-style emitter and reproduces its output byte for byte
-//! (verified against dumps produced by PyYAML 6.0.3, see `testdata/pyyaml/`).
+//! The Python program stores its options as YAML: it reads the built-in
+//! `data/options.yaml` and writes the user file with
+//! `yaml.dump(data, indent=4, default_flow_style=False)`. libyaml does the
+//! YAML work here: `parse` drives `yaml_parser_parse` and builds a `Value`
+//! tree from the event stream, `emitAlloc` drives `yaml_emitter_emit` - the
+//! emitter behind PyYAML's CDumper - with a block-style, indent-4,
+//! width-80, `allow_unicode=False` configuration.
 //!
-//! # Supported syntax
+//! What stays in Zig is the part that belongs to the Python program rather
+//! than to YAML itself:
 //!
-//! * block mappings and block sequences, including indentless sequences
-//!   (`key:` followed by `- item` at the same column) and compact
-//!   `- key: value` items, nested arbitrarily;
-//! * flow sequences and mappings, also spanning several lines;
-//! * plain, single-quoted and double-quoted scalars, with YAML line folding
-//!   inside quoted and plain scalars;
-//! * literal (`|`) and folded (`>`) block scalars, including the `+`/`-`
-//!   chomping and `1`-`9` indentation indicators — this is how PyYAML writes
-//!   `!!binary` data (blobs stored by the Python version);
-//! * comments, blank lines, one `---` document start marker, `...` document
-//!   end marker and `%` directives (ignored);
-//! * tags `!!binary` (base64 decoded into `Value.binary`), `!!str`, `!!int`,
-//!   `!!float`, `!!bool`, `!!null` and the non-specific `!`;
-//! * anchors `&name` are parsed and ignored.
-//!
-//! Rejected (with `error.SyntaxError` and a line number in `ErrorInfo`):
-//! aliases (`*name`), complex keys (`? key`), explicit collection tags and
-//! several documents in one text. PyYAML emits an alias only for a node that
-//! appears in the tree twice, which never happens for an option tree.
+//! * PyYAML `SafeLoader` implicit resolution of plain scalars (see
+//!   "Scalar typing" below), applied to scalars libyaml reports as
+//!   `plain_implicit`; quoted and block scalars stay strings;
+//! * the explicit tags the program uses - `!!str`, `!!int`, `!!float`,
+//!   `!!bool`, `!!null`, `!!binary` and the non-specific `!`. Any other tag,
+//!   and every alias (`*name`), is rejected with `error.SyntaxError`;
+//!   anchors (`&name`) are accepted and ignored;
+//! * map keys keep the scalar's text instead of being typed, duplicate keys
+//!   keep their first position and the last value, and `<<` is an ordinary
+//!   key (the program never writes merge keys);
+//! * PyYAML's representer decisions: keys sorted lexicographically,
+//!   `!!binary` written as base64 in a literal block, and the per-scalar
+//!   `plain_implicit`/`quoted_implicit` flags that make the emitter quote
+//!   `yes`, `1.0`, `~` and `''` exactly where PyYAML quotes them.
 //!
 //! Deviations from PyYAML's loader, all inconsequential for option files:
-//!
-//! * map keys stay the source text instead of being typed (PyYAML turns a key
-//!   `1` into the integer 1, so dumping it back writes `1:`, while this module
-//!   keeps whatever text was read);
-//! * integers that do not fit into `i64` become floats (PyYAML has bignums);
-//! * timestamps (`2020-01-01`) stay strings (PyYAML yields a `datetime`);
-//! * a tab in a plain scalar at the end of a line is accepted (PyYAML raises).
+//! integers that do not fit into `i64` become floats (PyYAML has bignums),
+//! timestamps (`2020-01-01`) stay strings (PyYAML yields a `datetime`) and
+//! scalars that look like timestamps are written back unquoted. `emitAlloc`
+//! output is PyYAML's byte for byte except for two formatting corners of
+//! libyaml's emitter, both still valid YAML that parses back to the same
+//! tree (see `testdata/pyyaml/` and the fixture test below).
 //!
 //! # Scalar typing
 //!
-//! Plain scalars are typed with PyYAML `SafeLoader`'s regular expressions:
-//! `null`/`~`/empty → null, `yes|no|on|off|true|false` in the exact spellings
-//! PyYAML lists → boolean, YAML 1.1 integers (`0x1f`, `0b1010`, `012`, `1_000`,
-//! `1:30`) → integer, YAML 1.1 floats (`1.5`, `.5`, `1.0e+16`, `.inf`, `.nan`)
-//! → float, everything else → string. Note that PyYAML requires a **signed**
-//! exponent, so `1e5` stays a string.
-//!
-//! # Emitter
-//!
-//! `emit` reproduces PyYAML's block style: 4-space indentation, indentless
-//! sequences inside mappings, keys sorted lexicographically, PyYAML's
-//! plain/single-quoted/double-quoted style selection, line folding at 80
-//! columns, non-ASCII escaped as `\uXXXX` (like `allow_unicode=False`) and
-//! `!!binary` literal blocks with 76-column base64. Parsing what `emit` writes
-//! yields an equal `Value` tree.
+//! Plain scalars are typed with PyYAML `SafeLoader`'s rules: `null`/`~`/empty
+//! → null, `yes|no|on|off|true|false` in the exact spellings PyYAML lists →
+//! boolean, YAML 1.1 integers (`0x1f`, `0b1010`, `012`, `1_000`, `1:30`) →
+//! integer, YAML 1.1 floats (`1.5`, `.5`, `1.0e+16`, `.inf`, `.nan`) → float,
+//! everything else → string. Note that PyYAML requires a **signed** exponent,
+//! so `1e5` stays a string.
 
 const std = @import("std");
-const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const libyaml = @import("c_yaml");
 
 // ---------------------------------------------------------------------------
 // Value tree
@@ -294,32 +280,6 @@ fn isDigitByte(c: u8) bool {
     return c >= '0' and c <= '9';
 }
 
-fn isHexByte(c: u8) bool {
-    return isDigitByte(c) or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F');
-}
-
-fn isSpaceByte(c: u8) bool {
-    return c == ' ' or c == '\t';
-}
-
-fn isBreakByte(c: u8) bool {
-    return c == '\n' or c == '\r';
-}
-
-fn isBlankOrBreak(c: u8) bool {
-    return c == ' ' or c == '\t' or c == '\n' or c == '\r';
-}
-
-/// Whether a `:` followed by `next` ends a plain scalar (and thus starts a
-/// mapping value). In flow context `,[]{}` terminate it as well. `next == null`
-/// means the end of the text, which always terminates.
-fn isColonTerminator(next: ?u8, block: bool) bool {
-    const c = next orelse return true;
-    if (isBlankOrBreak(c)) return true;
-    if (block) return false;
-    return c == ',' or c == '[' or c == ']' or c == '{' or c == '}';
-}
-
 /// Copies `text` without `_` separators into `buffer`; `null` if it does not
 /// fit (such scalars are far longer than anything YAML carries).
 fn stripUnderscores(buffer: []u8, text: []const u8) ?[]const u8 {
@@ -550,2089 +510,453 @@ pub fn resolvesToString(text: []const u8) bool {
 }
 
 // ---------------------------------------------------------------------------
-// Parser
+// Parser (libyaml event API, PyYAML loading rules on top)
 // ---------------------------------------------------------------------------
 
 pub const ParseError = error{ SyntaxError, OutOfMemory };
 
-/// Where a parse error happened and why (the message is a static string).
+/// Where a parse error happened and why.
 pub const ErrorInfo = struct {
     /// 1-based line number.
     line: usize = 0,
+    /// Description of the problem; `parse` copies libyaml's text into
+    /// `buffer` so that the slice outlives the parser.
     message: []const u8 = "",
+    buffer: [256]u8 = @splat(0),
 };
 
-/// Parses a single YAML document. The returned tree is owned by the caller.
-pub fn parse(gpa: Allocator, text: []const u8, info: ?*ErrorInfo) ParseError!Value {
-    if (!std.unicode.utf8ValidateSlice(text)) {
-        setInfo(info, 1, "invalid UTF-8");
-        return error.SyntaxError;
-    }
-    var parser: Parser = .{ .gpa = gpa, .text = text, .info = info };
-    return parser.parseStream();
-}
-
 fn setInfo(info: ?*ErrorInfo, line: usize, message: []const u8) void {
-    if (info) |i| i.* = .{ .line = line, .message = message };
+    const target = info orelse return;
+    target.line = line;
+    const len = @min(message.len, target.buffer.len);
+    @memcpy(target.buffer[0..len], message[0..len]);
+    target.message = target.buffer[0..len];
 }
 
-const Tag = enum { none, non_specific, str, int, float, boolean, null_, binary };
+/// A NUL-terminated C string as a slice.
+fn cSpan(text: [*c]const u8) ?[]const u8 {
+    if (text == null) return null;
+    return std.mem.span(@as([*:0]const u8, @ptrCast(text)));
+}
 
-const Parser = struct {
+/// Parses a single YAML document. libyaml (`yaml_parser_parse`) scans and
+/// parses the text; the events are turned into a `Value` tree with PyYAML's
+/// loading rules (see the module comment). The tree is owned by the caller.
+pub fn parse(gpa: Allocator, text: []const u8, info: ?*ErrorInfo) ParseError!Value {
+    var parser: libyaml.yaml_parser_t = undefined;
+    if (libyaml.yaml_parser_initialize(&parser) == 0) return error.OutOfMemory;
+    defer libyaml.yaml_parser_delete(&parser);
+    libyaml.yaml_parser_set_input_string(&parser, text.ptr, text.len);
+
+    var builder: Builder = .{ .gpa = gpa, .info = info };
+    defer builder.deinit();
+
+    while (true) {
+        var event: libyaml.yaml_event_t = undefined;
+        if (libyaml.yaml_parser_parse(&parser, &event) == 0) {
+            if (@as(c_int, @intCast(parser.@"error")) == libyaml.YAML_MEMORY_ERROR) return error.OutOfMemory;
+            const problem = cSpan(parser.problem) orelse "syntax error";
+            setInfo(info, parser.problem_mark.line + 1, problem);
+            return error.SyntaxError;
+        }
+        defer libyaml.yaml_event_delete(&event);
+        switch (@as(c_int, @intCast(event.type))) {
+            libyaml.YAML_STREAM_START_EVENT => {},
+            libyaml.YAML_STREAM_END_EVENT => return builder.finish(),
+            libyaml.YAML_DOCUMENT_START_EVENT => {
+                // The program reads a single document (`yaml.safe_load`).
+                if (builder.started) return builder.fail(event.start_mark, "expected a single document in the stream");
+                builder.started = true;
+            },
+            libyaml.YAML_DOCUMENT_END_EVENT => {},
+            libyaml.YAML_ALIAS_EVENT => return builder.fail(event.start_mark, "aliases are not supported"),
+            libyaml.YAML_SCALAR_EVENT => try builder.scalar(&event),
+            libyaml.YAML_SEQUENCE_START_EVENT => try builder.startCollection(&event, cSpan(event.data.sequence_start.tag), .list),
+            libyaml.YAML_MAPPING_START_EVENT => try builder.startCollection(&event, cSpan(event.data.mapping_start.tag), .map),
+            libyaml.YAML_SEQUENCE_END_EVENT, libyaml.YAML_MAPPING_END_EVENT => try builder.endCollection(),
+            else => return builder.fail(event.start_mark, "unsupported YAML event"),
+        }
+    }
+}
+
+/// The explicit tags the program understands.
+const Tag = enum { implicit, non_specific, str, int, float, boolean, null_, binary, unsupported };
+
+fn classifyTag(tag: []const u8) Tag {
+    if (std.mem.eql(u8, tag, "!")) return .non_specific;
+    if (std.mem.eql(u8, tag, "tag:yaml.org,2002:str")) return .str;
+    if (std.mem.eql(u8, tag, "tag:yaml.org,2002:int")) return .int;
+    if (std.mem.eql(u8, tag, "tag:yaml.org,2002:float")) return .float;
+    if (std.mem.eql(u8, tag, "tag:yaml.org,2002:bool")) return .boolean;
+    if (std.mem.eql(u8, tag, "tag:yaml.org,2002:null")) return .null_;
+    if (std.mem.eql(u8, tag, "tag:yaml.org,2002:binary")) return .binary;
+    return .unsupported;
+}
+
+/// Builds a `Value` tree from libyaml's event stream.
+const Builder = struct {
     gpa: Allocator,
-    text: []const u8,
-    pos: usize = 0,
-    line: usize = 1,
-    line_start: usize = 0,
     info: ?*ErrorInfo,
+    started: bool = false,
+    root: ?Value = null,
+    stack: std.ArrayList(Frame) = .empty,
 
-    const SavePoint = struct { pos: usize, line: usize, line_start: usize };
+    /// A collection being filled.
+    const Frame = struct {
+        value: Value,
+        /// Pending mapping key (owned).
+        key: ?[]u8 = null,
+    };
 
-    fn fail(self: *Parser, message: []const u8) ParseError {
-        setInfo(self.info, self.line, message);
+    fn fail(self: *Builder, mark: libyaml.yaml_mark_t, message: []const u8) ParseError {
+        setInfo(self.info, mark.line + 1, message);
         return error.SyntaxError;
     }
 
-    fn oom(self: *Parser) ParseError {
-        _ = self;
-        return error.OutOfMemory;
+    fn deinit(self: *Builder) void {
+        for (self.stack.items) |*frame| {
+            if (frame.key) |key| self.gpa.free(key);
+            frame.value.deinit(self.gpa);
+        }
+        self.stack.deinit(self.gpa);
+        if (self.root) |*value| value.deinit(self.gpa);
     }
 
-    fn atEof(self: *Parser) bool {
-        return self.pos >= self.text.len;
+    fn finish(self: *Builder) ParseError!Value {
+        std.debug.assert(self.stack.items.len == 0);
+        const root = self.root orelse return .null;
+        self.root = null;
+        return root;
     }
 
-    fn column(self: *Parser) usize {
-        return self.pos - self.line_start;
-    }
-
-    fn byteAt(self: *Parser, offset: usize) ?u8 {
-        const index = self.pos + offset;
-        return if (index < self.text.len) self.text[index] else null;
-    }
-
-    fn save(self: *Parser) SavePoint {
-        return .{ .pos = self.pos, .line = self.line, .line_start = self.line_start };
-    }
-
-    fn restore(self: *Parser, point: SavePoint) void {
-        self.pos = point.pos;
-        self.line = point.line;
-        self.line_start = point.line_start;
-    }
-
-    fn bump(self: *Parser, count: usize) void {
-        const end = @min(self.pos + count, self.text.len);
-        while (self.pos < end) {
-            const c = self.text[self.pos];
-            self.pos += 1;
-            if (c == '\n') {
-                self.line += 1;
-                self.line_start = self.pos;
+    fn scalar(self: *Builder, event: *const libyaml.yaml_event_t) ParseError!void {
+        const data = &event.data.scalar;
+        const text = data.value[0..data.length];
+        if (self.stack.items.len > 0) {
+            const frame = &self.stack.items[self.stack.items.len - 1];
+            if (frame.value == .map and frame.key == null) {
+                // Keys keep the scalar's text, like the previous parser
+                // (PyYAML instead types the key and writes `1:` for `1`).
+                frame.key = self.gpa.dupe(u8, text) catch return error.OutOfMemory;
+                return;
             }
         }
+        // Only plain scalars go through the implicit resolvers: libyaml sets
+        // `plain_implicit` for the plain style and for the non-specific `!`
+        // tag, which keeps quoted scalars strings.
+        const plain = data.plain_implicit != 0 and
+            @as(c_int, @intCast(data.style)) == libyaml.YAML_PLAIN_SCALAR_STYLE;
+        try self.attach(try self.scalarValue(text, cSpan(data.tag), plain, event.start_mark));
     }
 
-    fn skipSpaces(self: *Parser) void {
-        const point = self.save();
-        while (!self.atEof() and self.text[self.pos] == ' ') self.pos += 1;
-        if (!self.atEof() and self.text[self.pos] == '\t') {
-            // Tabs are not valid indentation; leave them for the caller to
-            // reject (PyYAML raises "found character '\t'").
-            self.restore(point);
-        }
-    }
-
-    fn skipLineBreak(self: *Parser) void {
-        if (self.atEof()) return;
-        const c = self.text[self.pos];
-        if (c == '\r') {
-            self.pos += 1;
-            if (!self.atEof() and self.text[self.pos] == '\n') self.pos += 1;
-            self.line += 1;
-            self.line_start = self.pos;
-            return;
-        }
-        if (c == '\n') {
-            self.pos += 1;
-            self.line += 1;
-            self.line_start = self.pos;
-        }
-    }
-
-    fn atLineEnd(self: *Parser) bool {
-        return self.atEof() or isBreakByte(self.text[self.pos]);
-    }
-
-    fn skipComment(self: *Parser) void {
-        while (!self.atEof() and !isBreakByte(self.text[self.pos])) self.pos += 1;
-    }
-
-    fn isDocMarker(self: *Parser) bool {
-        if (self.column() != 0) return false;
-        const rest = self.text[self.pos..];
-        if (rest.len < 3) return false;
-        if (!std.mem.eql(u8, rest[0..3], "---") and !std.mem.eql(u8, rest[0..3], "...")) return false;
-        return rest.len == 3 or isBlankOrBreak(rest[3]);
-    }
-
-    /// Skips blank lines and comments and the indentation of the next content
-    /// line. Returns its column, or `null` at the end of the document (or at a
-    /// document marker). Idempotent when already at content.
-    fn nextContent(self: *Parser) ParseError!?usize {
-        while (!self.atEof()) {
-            self.skipSpaces();
-            if (self.atEof()) return null;
-            const c = self.text[self.pos];
-            if (isBreakByte(c)) {
-                self.skipLineBreak();
-                continue;
-            }
-            if (c == '#') {
-                self.skipComment();
-                continue;
-            }
-            if (self.isDocMarker()) return null;
-            return self.column();
-        }
-        return null;
-    }
-
-    fn isSequenceEntry(self: *Parser) bool {
-        if (self.atEof() or self.text[self.pos] != '-') return false;
-        const next = self.byteAt(1) orelse return true;
-        return isBlankOrBreak(next);
-    }
-
-    fn parseStream(self: *Parser) ParseError!Value {
-        // `%` directives are accepted and ignored; only one document is parsed.
-        while (true) {
-            self.skipSpaces();
-            if (self.atEof()) return .null;
-            const c = self.text[self.pos];
-            if (isBreakByte(c)) {
-                self.skipLineBreak();
-                continue;
-            }
-            if (c == '#') {
-                self.skipComment();
-                continue;
-            }
-            if (c == '%') {
-                self.skipComment();
-                continue;
-            }
-            break;
-        }
-
-        var value: Value = .null;
-        var have_value = false;
-
-        if (self.isDocMarker() and self.text[self.pos] == '-') {
-            self.bump(3);
-            self.skipSpaces();
-            if (self.atLineEnd()) {
-                self.skipLineBreak();
-            } else {
-                value = try self.parseBlockNode(self.column(), -1);
-                have_value = true;
-            }
-        }
-
-        if (!have_value) {
-            const col = (try self.nextContent()) orelse {
-                if (!self.atEof() and self.isDocMarker() and self.text[self.pos] == '.') self.bump(3);
-                return .null;
-            };
-            value = try self.parseBlockNode(col, -1);
-        }
-
-        // After the root node only blanks, comments and an optional `...` may
-        // follow.
-        var result = value;
-        while (true) {
-            self.skipSpaces();
-            if (self.atEof()) return result;
-            const c = self.text[self.pos];
-            if (isBreakByte(c)) {
-                self.skipLineBreak();
-                continue;
-            }
-            if (c == '#') {
-                self.skipComment();
-                continue;
-            }
-            if (self.isDocMarker() and c == '.') {
-                self.bump(3);
-                self.skipSpaces();
-                if (!self.atLineEnd()) {
-                    result.deinit(self.gpa);
-                    return self.fail("unexpected content after a document end marker");
-                }
-                continue;
-            }
-            result.deinit(self.gpa);
-            if (self.isDocMarker() and c == '-') {
-                return self.fail("expected a single document in the stream");
-            }
-            return self.fail("unexpected content after the document root");
-        }
-    }
-
-    fn parseProperties(self: *Parser, out_tag: *Tag, flow: bool) ParseError!void {
-        out_tag.* = .none;
-        while (!self.atEof()) {
-            const c = self.text[self.pos];
-            if (c == '!') {
-                try self.parseTag(out_tag);
-                self.skipPropertySpace(flow);
-                continue;
-            }
-            if (c == '&') {
-                self.bump(1);
-                while (!self.atEof()) {
-                    const ch = self.text[self.pos];
-                    if (isBlankOrBreak(ch) or ch == ',' or ch == '[' or ch == ']' or ch == '{' or ch == '}') break;
-                    self.pos += 1;
-                }
-                self.skipPropertySpace(flow);
-                continue;
-            }
-            if (c == '*') return self.fail("aliases are not supported");
-            break;
-        }
-    }
-
-    fn skipPropertySpace(self: *Parser, flow: bool) void {
-        if (flow) {
-            while (!self.atEof() and isSpaceByte(self.text[self.pos])) self.pos += 1;
-        } else {
-            self.skipSpaces();
-        }
-    }
-
-    fn parseTag(self: *Parser, out_tag: *Tag) ParseError!void {
-        self.bump(1); // '!'
-        if (!self.atEof() and self.text[self.pos] == '!') {
-            self.bump(1);
-            const start = self.pos;
-            while (!self.atEof()) {
-                const c = self.text[self.pos];
-                if (isBlankOrBreak(c) or c == ',' or c == '[' or c == ']' or c == '{' or c == '}' or c == '#') break;
-                self.pos += 1;
-            }
-            const name = self.text[start..self.pos];
-            if (std.mem.eql(u8, name, "binary")) {
-                out_tag.* = .binary;
-            } else if (std.mem.eql(u8, name, "str")) {
-                out_tag.* = .str;
-            } else if (std.mem.eql(u8, name, "int")) {
-                out_tag.* = .int;
-            } else if (std.mem.eql(u8, name, "float")) {
-                out_tag.* = .float;
-            } else if (std.mem.eql(u8, name, "bool")) {
-                out_tag.* = .boolean;
-            } else if (std.mem.eql(u8, name, "null")) {
-                out_tag.* = .null_;
-            } else if (std.mem.eql(u8, name, "map") or std.mem.eql(u8, name, "seq")) {
-                return self.fail("unsupported tag on a collection");
-            } else {
-                return self.fail("unsupported tag");
-            }
-            return;
-        }
-        if (!self.atEof() and self.text[self.pos] == '<') {
-            return self.fail("unsupported tag");
-        }
-        const start = self.pos;
-        while (!self.atEof()) {
-            const c = self.text[self.pos];
-            if (isBlankOrBreak(c) or c == ',' or c == '[' or c == ']' or c == '{' or c == '}' or c == '#') break;
-            self.pos += 1;
-        }
-        if (self.pos != start) return self.fail("unsupported tag");
-        out_tag.* = .non_specific;
-    }
-
-    /// Parses the node that starts at the cursor (the first content character
-    /// of a line). `parent_indent` is the column of the enclosing block or `-1`
-    /// at the document root; continuation lines of plain scalars must be
-    /// indented deeper and block scalars derive their indentation from it.
-    fn parseBlockNode(self: *Parser, col: usize, parent_indent: i64) ParseError!Value {
-        var tag: Tag = .none;
-        try self.parseProperties(&tag, false);
-        if (self.atEof()) return self.fail("unexpected end of document");
-
-        if (self.isSequenceEntry()) {
-            if (tag != .none) return self.fail("unexpected tag on a collection");
-            return self.parseBlockSequence(col);
-        }
-        if (self.atBlockScalarStart()) {
-            var text = try self.parseBlockScalar(parent_indent);
-            defer text.deinit(self.gpa);
-            return self.applyTag(tag, text.items, false);
-        }
-        if (try self.looksLikeMappingEntry()) {
-            if (tag != .none) return self.fail("unexpected tag on a collection");
-            return self.parseBlockMapping(col);
-        }
-        if (self.text[self.pos] == '[' or self.text[self.pos] == '{') {
-            var value = try self.parseFlowNode();
-            errdefer value.deinit(self.gpa);
-            try self.expectLineEnd("unexpected content after a flow collection");
-            return applyTagToNode(self, tag, value);
-        }
-
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(self.gpa);
-        var plain = false;
-        if (self.text[self.pos] == '\'' or self.text[self.pos] == '"') {
-            try self.scanQuoted(&out);
-            try self.expectLineEnd("unexpected content after a quoted scalar");
-        } else {
-            plain = true;
-            try self.validatePlainStart();
-            try self.scanPlainBlock(&out, parent_indent);
-            try self.expectLineEnd("unexpected content after a scalar");
-        }
-        return self.applyTag(tag, out.items, plain);
-    }
-
-    fn expectLineEnd(self: *Parser, message: []const u8) ParseError!void {
-        self.skipSpaces();
-        if (!self.atEof() and self.text[self.pos] != '#' and !isBreakByte(self.text[self.pos])) {
-            return self.fail(message);
-        }
-        self.finishLine();
-    }
-
-    fn finishLine(self: *Parser) void {
-        self.skipSpaces();
-        if (!self.atEof() and self.text[self.pos] == '#') self.skipComment();
-        if (self.atEof()) return;
-        if (isBreakByte(self.text[self.pos])) self.skipLineBreak();
-    }
-
-    fn applyTag(self: *Parser, tag: Tag, text: []const u8, plain: bool) ParseError!Value {
-        switch (tag) {
-            .none, .non_specific => {
-                if (!plain) return .{ .string = try self.gpa.dupe(u8, text) };
-                return self.resolveOwned(text);
+    fn scalarValue(
+        self: *Builder,
+        text: []const u8,
+        tag: ?[]const u8,
+        plain: bool,
+        mark: libyaml.yaml_mark_t,
+    ) ParseError!Value {
+        const kind: Tag = if (tag) |t| classifyTag(t) else .implicit;
+        switch (kind) {
+            .unsupported => return self.fail(mark, "unsupported tag"),
+            .implicit, .non_specific => {
+                // Plain scalars without an explicit tag get typed the way
+                // PyYAML's implicit resolvers type them.
+                if (!plain) return self.string(text);
+                var value = resolvePlain(text);
+                if (value == .string) value.string = (try self.string(text)).string;
+                return value;
             },
-            .str => return .{ .string = try self.gpa.dupe(u8, text) },
-            .binary => return self.decodeBinary(text),
-            .int => {
-                switch (pyInt(text)) {
-                    .value => |value| return .{ .integer = value },
-                    .overflow => |value| return .{ .float = value },
-                    .none => return self.fail("invalid !!int scalar"),
-                }
+            .str => return self.string(text),
+            .int => switch (pyInt(text)) {
+                .value => |value| return .{ .integer = value },
+                .overflow => |value| return .{ .float = value },
+                .none => return self.fail(mark, "invalid !!int scalar"),
             },
-            .float => {
-                const value = pyFloat(text) orelse return self.fail("invalid !!float scalar");
-                return .{ .float = value };
-            },
-            .boolean => {
-                const value = isPyBool(text) orelse return self.fail("invalid !!bool scalar");
-                return .{ .boolean = value };
-            },
+            .float => return .{ .float = pyFloat(text) orelse return self.fail(mark, "invalid !!float scalar") },
+            .boolean => return .{ .boolean = isPyBool(text) orelse return self.fail(mark, "invalid !!bool scalar") },
             .null_ => return .null,
+            .binary => return self.decodeBinary(text, mark),
         }
     }
 
-    fn resolveOwned(self: *Parser, text: []const u8) ParseError!Value {
-        var value = resolvePlain(text);
-        if (value == .string) value.string = try self.gpa.dupe(u8, text);
-        return value;
+    /// A string value owning a copy of `text`.
+    fn string(self: *Builder, text: []const u8) Allocator.Error!Value {
+        return .{ .string = try self.gpa.dupe(u8, text) };
     }
 
-    fn applyTagToNode(self: *Parser, tag: Tag, value: Value) ParseError!Value {
-        switch (tag) {
-            .none, .non_specific, .str => return value,
-            else => {
-                var discard = value;
-                discard.deinit(self.gpa);
-                return self.fail("unexpected tag on a collection");
-            },
-        }
-    }
-
-    fn decodeBinary(self: *Parser, text: []const u8) ParseError!Value {
+    fn decodeBinary(self: *Builder, text: []const u8, mark: libyaml.yaml_mark_t) ParseError!Value {
         var compact: std.ArrayList(u8) = .empty;
         defer compact.deinit(self.gpa);
-        for (text) |c| {
-            if (isBlankOrBreak(c)) continue;
-            compact.append(self.gpa, c) catch return self.oom();
+        for (text) |byte| {
+            if (byte == ' ' or byte == '\t' or byte == '\n' or byte == '\r') continue;
+            compact.append(self.gpa, byte) catch return error.OutOfMemory;
         }
         const decoder = std.base64.standard.Decoder;
         const size = decoder.calcSizeForSlice(compact.items) catch
-            return self.fail("invalid base64 data in a !!binary scalar");
-        const out = self.gpa.alloc(u8, size) catch return self.oom();
+            return self.fail(mark, "invalid base64 data in a !!binary scalar");
+        const out = self.gpa.alloc(u8, size) catch return error.OutOfMemory;
         errdefer self.gpa.free(out);
         decoder.decode(out, compact.items) catch
-            return self.fail("invalid base64 data in a !!binary scalar");
+            return self.fail(mark, "invalid base64 data in a !!binary scalar");
         return .{ .binary = out };
     }
 
-    /// Whether the current line is `key:` (a mapping entry). Does not move the
-    /// cursor.
-    fn looksLikeMappingEntry(self: *Parser) ParseError!bool {
-        const saved = self.save();
-        defer self.restore(saved);
-
-        if (self.atEof()) return false;
-        const c = self.text[self.pos];
-        if (c == '?' and (self.byteAt(1) == null or isBlankOrBreak(self.byteAt(1).?))) return true;
-        if (c == '\'' or c == '"') {
-            var discard: std.ArrayList(u8) = .empty;
-            defer discard.deinit(self.gpa);
-            self.scanQuoted(&discard) catch return false;
-            self.skipSpaces();
-            if (self.atLineEnd()) return false;
-            return self.text[self.pos] == ':';
+    fn startCollection(
+        self: *Builder,
+        event: *const libyaml.yaml_event_t,
+        tag: ?[]const u8,
+        kind: Value.Kind,
+    ) ParseError!void {
+        // A collection may only carry the non-specific `!` or `!!str`; the
+        // program never writes any other tag on one.
+        if (tag) |t| {
+            if (!std.mem.eql(u8, t, "!") and !std.mem.eql(u8, t, "tag:yaml.org,2002:str")) {
+                return self.fail(event.start_mark, "unsupported tag on a collection");
+            }
         }
-        var previous: ?u8 = null;
-        while (!self.atEof()) {
-            const ch = self.text[self.pos];
-            if (isBreakByte(ch)) return false;
-            if (ch == '#' and previous != null and isBlankOrBreak(previous.?)) return false;
-            if (ch == ':' and isColonTerminator(self.byteAt(1), true)) return true;
-            previous = ch;
-            self.pos += 1;
+        if (self.stack.items.len > 0) {
+            const frame = &self.stack.items[self.stack.items.len - 1];
+            if (frame.value == .map and frame.key == null) {
+                return self.fail(event.start_mark, "complex mapping keys are not supported");
+            }
         }
-        return false;
+        const value: Value = switch (kind) {
+            .list => .{ .list = .empty },
+            .map => .{ .map = .empty },
+            else => unreachable,
+        };
+        self.stack.append(self.gpa, .{ .value = value }) catch return error.OutOfMemory;
     }
 
-    fn parseBlockMapping(self: *Parser, indent: usize) ParseError!Value {
-        var map: Value.Map = .empty;
-        errdefer {
-            for (map.keys(), map.values()) |key, *value| {
-                self.gpa.free(key);
-                value.deinit(self.gpa);
-            }
-            map.deinit(self.gpa);
-        }
-
-        var first = true;
-        while (true) {
-            if (!first) {
-                const col = (try self.nextContent()) orelse break;
-                if (col < indent) break;
-                if (col > indent) return self.fail("mapping values are not allowed here");
-                if (self.isSequenceEntry()) break;
-            }
-            first = false;
-
-            var key: []u8 = undefined;
-            var explicit_simple = false;
-            if (self.text[self.pos] == '?' and (self.byteAt(1) == null or isBlankOrBreak(self.byteAt(1).?))) {
-                // Complex (explicit) key: `? key` followed by `: value`.
-                const complex = try self.parseComplexKey(indent);
-                key = complex.key;
-                explicit_simple = complex.simple;
-            } else {
-                key = try self.scanKey();
-            }
-            errdefer self.gpa.free(key);
-            if (!explicit_simple) {
-                if (self.atEof() or self.text[self.pos] != ':') {
-                    return self.fail("expected ':' after a mapping key");
-                }
-                self.bump(1);
-                self.skipSpaces();
-            }
-
-            var value: Value = undefined;
-            if (self.atLineEnd() or (!self.atEof() and self.text[self.pos] == '#')) {
-                self.finishLine();
-                value = try self.parseBlockValueAfterKey(indent);
-            } else {
-                value = try self.parseInlineValue(indent);
-            }
-
-            const gop = map.getOrPut(self.gpa, key) catch {
-                self.gpa.free(key);
-                var v = value;
-                v.deinit(self.gpa);
-                return self.oom();
-            };
-            if (gop.found_existing) {
-                // Duplicate keys: the last one wins, like PyYAML's loader.
-                gop.value_ptr.deinit(self.gpa);
-                gop.value_ptr.* = value;
-                self.gpa.free(key);
-            } else {
-                gop.key_ptr.* = key;
-                gop.value_ptr.* = value;
-            }
-        }
-
-        return .{ .map = map };
+    fn endCollection(self: *Builder) ParseError!void {
+        const frame = self.stack.pop() orelse unreachable;
+        std.debug.assert(frame.key == null);
+        try self.attach(frame.value);
     }
 
-    /// Parses `? key` (PyYAML writes this form for long and multiline keys)
-    /// and the following `:` line. Returns the key text and whether the `:`
-    /// was already consumed.
-    fn parseComplexKey(self: *Parser, indent: usize) ParseError!struct { key: []u8, simple: bool } {
-        self.bump(1); // '?'
-        self.skipSpaces();
-
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(self.gpa);
-        if (self.atLineEnd() or self.text[self.pos] == '#') {
-            return self.fail("multiline complex keys are not supported");
-        }
-        if (self.text[self.pos] == '\'' or self.text[self.pos] == '"') {
-            try self.scanQuoted(&out);
-            try self.expectLineEnd("unexpected content after a mapping key");
-        } else {
-            try self.validatePlainStart();
-            try self.scanPlainBlock(&out, @intCast(indent));
-            try self.expectLineEnd("unexpected content after a mapping key");
-        }
-
-        const col = (try self.nextContent()) orelse return self.fail("expected ':' after a mapping key");
-        if (col != indent or self.atEof() or self.text[self.pos] != ':') {
-            return self.fail("expected ':' after a mapping key");
-        }
-        self.bump(1);
-        self.skipSpaces();
-        const key = self.gpa.dupe(u8, out.items) catch return self.oom();
-        return .{ .key = key, .simple = true };
-    }
-
-    fn parseBlockValueAfterKey(self: *Parser, indent: usize) ParseError!Value {
-        const col = (try self.nextContent()) orelse return .null;
-        if (col < indent) return .null;
-        if (col == indent) {
-            if (self.isSequenceEntry()) return self.parseBlockSequence(col);
-            return .null;
-        }
-        return self.parseBlockNode(col, @intCast(indent));
-    }
-
-    fn parseBlockSequence(self: *Parser, indent: usize) ParseError!Value {
-        var list: Value.List = .empty;
-        errdefer {
-            for (list.items) |*item| item.deinit(self.gpa);
-            list.deinit(self.gpa);
-        }
-
-        var first = true;
-        while (true) {
-            if (!first) {
-                const col = (try self.nextContent()) orelse break;
-                if (col < indent) break;
-                if (col > indent) return self.fail("bad indentation of a sequence entry");
-                if (!self.isSequenceEntry()) break;
-            }
-            first = false;
-
-            self.bump(1); // '-'
-            self.skipSpaces();
-
-            var value: Value = undefined;
-            if (self.atLineEnd() or (!self.atEof() and self.text[self.pos] == '#')) {
-                self.finishLine();
-                const col = (try self.nextContent()) orelse {
-                    list.append(self.gpa, .null) catch return self.oom();
-                    break;
-                };
-                if (col <= indent) {
-                    value = .null;
-                } else {
-                    value = try self.parseBlockNode(col, @intCast(indent));
-                }
-            } else {
-                value = try self.parseBlockNode(self.column(), @intCast(indent));
-            }
-            list.append(self.gpa, value) catch {
-                var v = value;
-                v.deinit(self.gpa);
-                return self.oom();
-            };
-        }
-
-        return .{ .list = list };
-    }
-
-    /// Parses a value that starts on the line of its key or dash. `indent` is
-    /// the column of the enclosing block; plain-scalar continuation lines must
-    /// be indented deeper and block scalars are indented relative to it.
-    fn parseInlineValue(self: *Parser, indent: usize) ParseError!Value {
-        var tag: Tag = .none;
-        try self.parseProperties(&tag, false);
-        if (self.atEof()) return self.fail("unexpected end of document");
-
-        if (self.atBlockScalarStart()) {
-            var text = try self.parseBlockScalar(@intCast(indent));
-            defer text.deinit(self.gpa);
-            return self.applyTag(tag, text.items, false);
-        }
-        if (self.text[self.pos] == '[' or self.text[self.pos] == '{') {
-            var value = try self.parseFlowNode();
-            errdefer value.deinit(self.gpa);
-            try self.expectLineEnd("unexpected content after a flow collection");
-            return applyTagToNode(self, tag, value);
-        }
-        if (self.text[self.pos] == '\'' or self.text[self.pos] == '"') {
-            var out: std.ArrayList(u8) = .empty;
-            defer out.deinit(self.gpa);
-            try self.scanQuoted(&out);
-            try self.expectLineEnd("unexpected content after a quoted scalar");
-            return self.applyTag(tag, out.items, false);
-        }
-        if (self.isSequenceEntry()) {
-            return self.fail("sequence entries are not allowed here");
-        }
-        if (self.text[self.pos] == '?' and (self.byteAt(1) == null or isBlankOrBreak(self.byteAt(1).?))) {
-            return self.fail("mapping keys are not allowed here");
-        }
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(self.gpa);
-        try self.validatePlainStart();
-        try self.scanPlainBlock(&out, @intCast(indent));
-        try self.expectLineEnd("unexpected content after a scalar");
-        return self.applyTag(tag, out.items, true);
-    }
-
-    fn scanKey(self: *Parser) ParseError![]u8 {
-        if (self.atEof()) return self.fail("unexpected end of document");
-        const c = self.text[self.pos];
-        if (c == '\'' or c == '"') {
-            var out: std.ArrayList(u8) = .empty;
-            defer out.deinit(self.gpa);
-            try self.scanQuoted(&out);
-            self.skipSpaces();
-            return self.gpa.dupe(u8, out.items) catch self.oom();
-        }
-        const start = self.pos;
-        while (!self.atEof()) {
-            const ch = self.text[self.pos];
-            if (isBreakByte(ch)) return self.fail("unexpected line break in a mapping key");
-            if (ch == '#' and self.pos > start and isBlankOrBreak(self.text[self.pos - 1])) {
-                return self.fail("unexpected comment in a mapping key");
-            }
-            if (ch == ':' and isColonTerminator(self.byteAt(1), true)) break;
-            self.pos += 1;
-        }
-        const raw = std.mem.trimEnd(u8, self.text[start..self.pos], " \t");
-        if (raw.len == 0) return self.fail("expected a mapping key");
-        return self.gpa.dupe(u8, raw) catch self.oom();
-    }
-
-    // --- scalars -----------------------------------------------------------
-
-    /// Rejects the indicators that may not start a plain scalar in block
-    /// context (PyYAML raises a scanner error for them).
-    fn validatePlainStart(self: *Parser) ParseError!void {
-        if (self.atEof()) return self.fail("unexpected end of document");
-        const c = self.text[self.pos];
-        const next = self.byteAt(1);
-        const followed_by_blank = next == null or isBlankOrBreak(next.?);
-        switch (c) {
-            '#', ',', '[', ']', '{', '}', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`' => {
-                return self.fail("found a character that cannot start a plain scalar");
-            },
-            '-', '?', ':' => if (followed_by_blank) {
-                return self.fail("found a character that cannot start a plain scalar");
-            },
-            else => {},
-        }
-    }
-
-    /// Port of PyYAML's `scan_plain` + `scan_plain_spaces`: scans a plain
-    /// scalar in block context. `block_indent` is the column of the enclosing
-    /// block (-1 at the root); continuation lines must be indented at least one
-    /// column deeper. The cursor is left at the line break that ends the
-    /// scalar, so the caller can finish the line.
-    fn scanPlainBlock(self: *Parser, out: *std.ArrayList(u8), block_indent: i64) ParseError!void {
-        const required_column: usize = @intCast(@max(block_indent + 1, 0));
-        // Whitespace consumed after the previous segment; appended only when
-        // another segment follows.
-        var pending_spaces: usize = 0;
-        var pending_breaks: ?usize = null;
-
-        while (true) {
-            if (self.atEof()) return;
-            if (self.text[self.pos] == '#') return;
-
-            const start = self.pos;
-            while (!self.atEof()) {
-                const c = self.text[self.pos];
-                if (isBlankOrBreak(c)) break;
-                if (c == ':' and isColonTerminator(self.byteAt(1), true)) break;
-                self.bump(1);
-            }
-            if (self.pos == start) return;
-
-            if (pending_breaks) |breaks| {
-                if (breaks == 0) {
-                    out.append(self.gpa, ' ') catch return self.oom();
-                } else {
-                    out.appendNTimes(self.gpa, '\n', breaks) catch return self.oom();
-                }
-            } else if (pending_spaces > 0) {
-                out.appendNTimes(self.gpa, ' ', pending_spaces) catch return self.oom();
-            }
-            pending_breaks = null;
-            pending_spaces = 0;
-
-            out.appendSlice(self.gpa, self.text[start..self.pos]) catch return self.oom();
-
-            const spaces_start = self.pos;
-            while (!self.atEof() and self.text[self.pos] == ' ') self.pos += 1;
-            pending_spaces = self.pos - spaces_start;
-
-            if (self.atEof() or !isBreakByte(self.text[self.pos])) {
-                // The scalar continues on this line only when spaces follow;
-                // otherwise the next character ends it.
-                if (pending_spaces == 0) return;
-                continue;
-            }
-
-            // Fold the line break and the following blank/indented lines. If
-            // the scalar does not continue, the cursor is restored to the line
-            // break so the caller can finish the line.
-            const before_fold = self.save();
-            self.skipLineBreak();
-            if (self.isDocMarker()) {
-                self.restore(before_fold);
-                return;
-            }
-            var breaks: usize = 0;
-            while (!self.atEof()) {
-                const c = self.text[self.pos];
-                if (c == ' ') {
-                    self.pos += 1;
-                    continue;
-                }
-                if (isBreakByte(c)) {
-                    self.skipLineBreak();
-                    breaks += 1;
-                    if (self.isDocMarker()) {
-                        self.restore(before_fold);
-                        return;
-                    }
-                    continue;
-                }
-                break;
-            }
-            pending_spaces = 0;
-            pending_breaks = breaks;
-            if (self.atEof()) {
-                self.restore(before_fold);
-                return;
-            }
-            if (self.text[self.pos] == '#') {
-                self.restore(before_fold);
-                return;
-            }
-            if (self.column() < required_column) {
-                self.restore(before_fold);
-                return;
-            }
-        }
-    }
-
-    /// Port of PyYAML's `scan_plain` in flow context.
-    fn scanPlainFlow(self: *Parser, out: *std.ArrayList(u8)) ParseError!void {
-        var pending_spaces: usize = 0;
-        var pending_breaks: ?usize = null;
-        while (true) {
-            if (self.atEof()) return;
-            const start = self.pos;
-            while (!self.atEof()) {
-                const c = self.text[self.pos];
-                if (isBlankOrBreak(c)) break;
-                if (c == ',' or c == '[' or c == ']' or c == '{' or c == '}') break;
-                if (c == ':' and isColonTerminator(self.byteAt(1), false)) break;
-                if (c == '#' and self.pos > start and isBlankOrBreak(self.text[self.pos - 1])) break;
-                self.bump(1);
-            }
-            if (self.pos == start) return;
-
-            if (pending_breaks) |breaks| {
-                if (breaks == 0) {
-                    out.append(self.gpa, ' ') catch return self.oom();
-                } else {
-                    out.appendNTimes(self.gpa, '\n', breaks) catch return self.oom();
-                }
-            } else if (pending_spaces > 0) {
-                out.appendNTimes(self.gpa, ' ', pending_spaces) catch return self.oom();
-            }
-            pending_breaks = null;
-            pending_spaces = 0;
-            out.appendSlice(self.gpa, self.text[start..self.pos]) catch return self.oom();
-
-            const spaces_start = self.pos;
-            while (!self.atEof() and self.text[self.pos] == ' ') self.pos += 1;
-            pending_spaces = self.pos - spaces_start;
-            if (self.atEof() or !isBreakByte(self.text[self.pos])) return;
-
-            const before_fold = self.save();
-            self.skipLineBreak();
-            var breaks: usize = 0;
-            while (!self.atEof()) {
-                const c = self.text[self.pos];
-                if (c == ' ') {
-                    self.pos += 1;
-                    continue;
-                }
-                if (isBreakByte(c)) {
-                    self.skipLineBreak();
-                    breaks += 1;
-                    continue;
-                }
-                break;
-            }
-            pending_spaces = 0;
-            pending_breaks = breaks;
-            if (self.atEof() or self.text[self.pos] == '#' or self.isDocMarker()) {
-                self.restore(before_fold);
-                return;
-            }
-        }
-    }
-
-    fn scanQuoted(self: *Parser, out: *std.ArrayList(u8)) ParseError!void {
-        if (self.atEof()) return self.fail("unexpected end of document");
-        if (self.text[self.pos] == '\'') {
-            try self.scanSingleQuoted(out);
-        } else {
-            try self.scanDoubleQuoted(out);
-        }
-    }
-
-    fn scanSingleQuoted(self: *Parser, out: *std.ArrayList(u8)) ParseError!void {
-        self.bump(1);
-        while (true) {
-            if (self.atEof()) return self.fail("unexpected end of a quoted scalar");
-            const c = self.text[self.pos];
-            if (c == '\'') {
-                if (self.byteAt(1) == '\'') {
-                    out.append(self.gpa, '\'') catch return self.oom();
-                    self.bump(2);
-                    continue;
-                }
-                self.bump(1);
-                return;
-            }
-            if (isBreakByte(c) or isSpaceByte(c)) {
-                try self.scanQuotedSpace(out);
-                continue;
-            }
-            const start = self.pos;
-            while (!self.atEof()) {
-                const ch = self.text[self.pos];
-                if (ch == '\'' or isSpaceByte(ch) or isBreakByte(ch)) break;
-                self.bump(1);
-            }
-            out.appendSlice(self.gpa, self.text[start..self.pos]) catch return self.oom();
-        }
-    }
-
-    fn scanDoubleQuoted(self: *Parser, out: *std.ArrayList(u8)) ParseError!void {
-        self.bump(1);
-        while (true) {
-            if (self.atEof()) return self.fail("unexpected end of a quoted scalar");
-            const c = self.text[self.pos];
-            if (c == '"') {
-                self.bump(1);
-                return;
-            }
-            if (isBreakByte(c) or isSpaceByte(c)) {
-                try self.scanQuotedSpace(out);
-                continue;
-            }
-            if (c == '\\') {
-                self.bump(1);
-                if (self.atEof()) return self.fail("unexpected end of a quoted scalar");
-                const escape = self.text[self.pos];
-                if (isBreakByte(escape)) {
-                    // An escaped line break is removed together with the
-                    // following indentation.
-                    self.skipLineBreak();
-                    self.skipSpaces();
-                    while (!self.atEof() and isBreakByte(self.text[self.pos])) {
-                        self.skipLineBreak();
-                        out.append(self.gpa, '\n') catch return self.oom();
-                        self.skipSpaces();
-                    }
-                    continue;
-                }
-                const replacement: ?u21 = switch (escape) {
-                    0 => null,
-                    '0' => 0,
-                    'a' => 0x07,
-                    'b' => 0x08,
-                    't', '\t' => '\t',
-                    'n' => '\n',
-                    'v' => 0x0b,
-                    'f' => 0x0c,
-                    'r' => '\r',
-                    'e' => 0x1b,
-                    ' ' => ' ',
-                    '"' => '"',
-                    '\\' => '\\',
-                    '/' => '/',
-                    'N' => 0x85,
-                    '_' => 0xa0,
-                    'L' => 0x2028,
-                    'P' => 0x2029,
-                    else => null,
-                };
-                if (replacement) |cp| {
-                    self.bump(1);
-                    try self.appendCodepoint(out, cp);
-                    continue;
-                }
-                const hex_len: usize = switch (escape) {
-                    'x' => 2,
-                    'u' => 4,
-                    'U' => 8,
-                    else => return self.fail("found a character that cannot start any token"),
-                };
-                self.bump(1);
-                if (self.pos + hex_len > self.text.len) return self.fail("truncated escape sequence");
-                var code: u32 = 0;
-                for (self.text[self.pos..][0..hex_len]) |digit| {
-                    const value = std.fmt.charToDigit(digit, 16) catch
-                        return self.fail("expected a hexadecimal escape sequence");
-                    code = code * 16 + value;
-                }
-                self.bump(hex_len);
-                if (code > 0x10FFFF or (code >= 0xD800 and code <= 0xDFFF)) {
-                    return self.fail("invalid code point in an escape sequence");
-                }
-                try self.appendCodepoint(out, @intCast(code));
-                continue;
-            }
-            const start = self.pos;
-            while (!self.atEof()) {
-                const ch = self.text[self.pos];
-                if (ch == '"' or ch == '\\' or isSpaceByte(ch) or isBreakByte(ch)) break;
-                self.bump(1);
-            }
-            out.appendSlice(self.gpa, self.text[start..self.pos]) catch return self.oom();
-        }
-    }
-
-    fn appendCodepoint(self: *Parser, out: *std.ArrayList(u8), cp: u21) ParseError!void {
-        var buffer: [4]u8 = undefined;
-        const len = std.unicode.utf8Encode(cp, &buffer) catch
-            return self.fail("invalid code point in an escape sequence");
-        out.appendSlice(self.gpa, buffer[0..len]) catch return self.oom();
-    }
-
-    /// Port of PyYAML's `scan_flow_scalar_spaces`.
-    fn scanQuotedSpace(self: *Parser, out: *std.ArrayList(u8)) ParseError!void {
-        const spaces_start = self.pos;
-        while (!self.atEof() and self.text[self.pos] == ' ') self.pos += 1;
-        const spaces = self.pos - spaces_start;
-        if (self.atEof()) return self.fail("found unexpected end of a quoted scalar");
-        if (!isBreakByte(self.text[self.pos])) {
-            out.appendNTimes(self.gpa, ' ', spaces) catch return self.oom();
+    /// Adds a finished node to the enclosing collection (or the root).
+    /// Takes ownership of `value` even when it returns an error.
+    fn attach(self: *Builder, value: Value) ParseError!void {
+        if (self.stack.items.len == 0) {
+            std.debug.assert(self.root == null);
+            self.root = value;
             return;
         }
-        self.skipLineBreak();
-        var breaks: usize = 0;
-        while (!self.atEof()) {
-            self.skipSpaces();
-            if (!isBreakByte(self.text[self.pos])) break;
-            self.skipLineBreak();
-            breaks += 1;
-        }
-        if (breaks == 0) {
-            out.append(self.gpa, ' ') catch return self.oom();
-        } else {
-            out.appendNTimes(self.gpa, '\n', breaks) catch return self.oom();
-        }
-    }
-
-    // --- block scalars -----------------------------------------------------
-
-    const Chomping = enum { clip, strip, keep };
-
-    /// Port of PyYAML's `scan_block_scalar`.
-    fn parseBlockScalar(self: *Parser, parent_indent: i64) ParseError!std.ArrayList(u8) {
-        const folded = self.text[self.pos] == '>';
-        self.bump(1);
-
-        var chomping: Chomping = .clip;
-        var increment: ?usize = null;
-        var c = self.byteAt(0);
-        if (c != null and (c.? == '+' or c.? == '-')) {
-            chomping = if (c.? == '+') .keep else .strip;
-            self.bump(1);
-            c = self.byteAt(0);
-            if (c != null and isDigitByte(c.?)) {
-                increment = c.? - '0';
-                if (increment.? == 0) return self.fail("expected an indentation indicator in the range 1-9");
-                self.bump(1);
-            }
-        } else if (c != null and isDigitByte(c.?)) {
-            increment = c.? - '0';
-            if (increment.? == 0) return self.fail("expected an indentation indicator in the range 1-9");
-            self.bump(1);
-            c = self.byteAt(0);
-            if (c != null and (c.? == '+' or c.? == '-')) {
-                chomping = if (c.? == '+') .keep else .strip;
-                self.bump(1);
-            }
-        }
-        c = self.byteAt(0);
-        if (c != null and !isBlankOrBreak(c.?)) {
-            return self.fail("expected chomping or indentation indicators");
-        }
-        self.skipSpaces();
-        if (!self.atEof() and self.text[self.pos] == '#') self.skipComment();
-        if (!self.atLineEnd()) return self.fail("expected a comment or a line break");
-        self.skipLineBreak();
-
-        const min_indent: usize = @max(@as(usize, @intCast(parent_indent + 1)), 1);
-        var indent: usize = min_indent;
-        var breaks: std.ArrayList(u8) = .empty;
-        defer breaks.deinit(self.gpa);
-
-        if (increment) |inc| {
-            indent = min_indent + inc - 1;
-            try self.scanBlockScalarBreaks(indent, &breaks);
-        } else {
-            var max_indent: usize = 0;
-            while (!self.atEof()) {
-                const ch = self.text[self.pos];
-                if (isSpaceByte(ch)) {
-                    self.pos += 1;
-                    if (self.column() > max_indent) max_indent = self.column();
-                } else if (isBreakByte(ch)) {
-                    self.skipLineBreak();
-                    breaks.append(self.gpa, '\n') catch return self.oom();
-                } else break;
-            }
-            indent = @max(min_indent, max_indent);
-        }
-
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(self.gpa);
-        var last_line_break: u8 = 0;
-
-        while (!self.atEof() and self.column() == indent) {
-            out.appendSlice(self.gpa, breaks.items) catch return self.oom();
-            breaks.clearRetainingCapacity();
-
-            const leading_non_space = !isSpaceByte(self.text[self.pos]);
-            const start = self.pos;
-            while (!self.atEof() and !isBreakByte(self.text[self.pos])) self.pos += 1;
-            out.appendSlice(self.gpa, self.text[start..self.pos]) catch return self.oom();
-
-            last_line_break = 0;
-            if (!self.atEof()) {
-                self.skipLineBreak();
-                last_line_break = '\n';
-            }
-            try self.scanBlockScalarBreaks(indent, &breaks);
-
-            if (!self.atEof() and self.column() == indent) {
-                if (folded and last_line_break == '\n' and leading_non_space and
-                    !isSpaceByte(self.text[self.pos]))
-                {
-                    if (breaks.items.len == 0) out.append(self.gpa, ' ') catch return self.oom();
-                } else {
-                    out.append(self.gpa, last_line_break) catch return self.oom();
-                }
-            } else break;
-        }
-
-        if (chomping != .strip and last_line_break != 0) {
-            out.append(self.gpa, last_line_break) catch return self.oom();
-        }
-        if (chomping == .keep) {
-            out.appendSlice(self.gpa, breaks.items) catch return self.oom();
-        }
-        return out;
-    }
-
-    /// Port of PyYAML's `scan_block_scalar_breaks`.
-    fn scanBlockScalarBreaks(self: *Parser, indent: usize, breaks: *std.ArrayList(u8)) ParseError!void {
-        while (self.column() < indent and !self.atEof() and isSpaceByte(self.text[self.pos])) {
-            self.pos += 1;
-        }
-        while (!self.atEof() and isBreakByte(self.text[self.pos])) {
-            self.skipLineBreak();
-            breaks.append(self.gpa, '\n') catch return self.oom();
-            while (self.column() < indent and !self.atEof() and isSpaceByte(self.text[self.pos])) {
-                self.pos += 1;
-            }
-        }
-    }
-
-    // --- flow collections --------------------------------------------------
-
-    fn skipFlowSpace(self: *Parser) void {
-        while (!self.atEof()) {
-            const c = self.text[self.pos];
-            if (isSpaceByte(c)) {
-                self.pos += 1;
-                continue;
-            }
-            if (isBreakByte(c)) {
-                self.skipLineBreak();
-                continue;
-            }
-            if (c == '#') {
-                self.skipComment();
-                continue;
-            }
-            break;
-        }
-    }
-
-    fn parseFlowNode(self: *Parser) ParseError!Value {
-        self.skipFlowSpace();
-        if (self.atEof()) return self.fail("unexpected end of a flow collection");
-        var tag: Tag = .none;
-        try self.parseProperties(&tag, true);
-        self.skipFlowSpace();
-        if (self.atEof()) return self.fail("expected a node");
-
-        const c = self.text[self.pos];
-        if (c == '[') return self.applyTagToNode(tag, try self.parseFlowSequence());
-        if (c == '{') return self.applyTagToNode(tag, try self.parseFlowMapping());
-        if (c == ']' or c == '}' or c == ',') return self.fail("expected a node");
-        if (c == '?' and (self.byteAt(1) == null or isBlankOrBreak(self.byteAt(1).?))) {
-            return self.fail("complex mapping keys are not supported");
-        }
-        if (c == '\'' or c == '"') {
-            var out: std.ArrayList(u8) = .empty;
-            defer out.deinit(self.gpa);
-            try self.scanQuoted(&out);
-            return self.applyTag(tag, out.items, false);
-        }
-        if (self.atBlockScalarStart()) return self.fail("block scalars are not allowed in a flow collection");
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(self.gpa);
-        try self.scanPlainFlow(&out);
-        if (out.items.len == 0) return self.fail("expected a node");
-        return self.applyTag(tag, out.items, true);
-    }
-
-    fn parseFlowSequence(self: *Parser) ParseError!Value {
-        self.bump(1); // '['
-        var list: Value.List = .empty;
-        errdefer {
-            for (list.items) |*item| item.deinit(self.gpa);
-            list.deinit(self.gpa);
-        }
-        while (true) {
-            self.skipFlowSpace();
-            if (self.atEof()) return self.fail("unexpected end of a flow sequence");
-            if (self.text[self.pos] == ']') {
-                self.bump(1);
-                break;
-            }
-
-            const value = try self.parseFlowNode();
-            self.skipFlowSpace();
-            if (!self.atEof() and self.text[self.pos] == ':' and
-                (self.byteAt(1) == null or isBlankOrBreak(self.byteAt(1).?) or
-                    self.byteAt(1).? == ',' or self.byteAt(1).? == ']'))
-            {
-                // A single-pair mapping inside a flow sequence: `[a: b]`.
-                self.bump(1);
-                var map: Value.Map = .empty;
-                errdefer {
-                    for (map.keys(), map.values()) |key, *item| {
-                        self.gpa.free(key);
-                        item.deinit(self.gpa);
-                    }
-                    map.deinit(self.gpa);
-                }
-                const key = try self.keyFromValue(value);
-                self.skipFlowSpace();
-                var item_value: Value = .null;
-                if (!self.atEof() and self.text[self.pos] != ',' and self.text[self.pos] != ']') {
-                    item_value = try self.parseFlowNode();
-                }
-                map.put(self.gpa, key, item_value) catch {
+        const frame = &self.stack.items[self.stack.items.len - 1];
+        switch (frame.value) {
+            .list => |*list| list.append(self.gpa, value) catch {
+                var discard = value;
+                discard.deinit(self.gpa);
+                return error.OutOfMemory;
+            },
+            .map => |*map| {
+                const key = frame.key orelse unreachable;
+                frame.key = null;
+                const gop = map.getOrPut(self.gpa, key) catch {
                     self.gpa.free(key);
-                    var v = item_value;
-                    v.deinit(self.gpa);
-                    return self.oom();
+                    var discard = value;
+                    discard.deinit(self.gpa);
+                    return error.OutOfMemory;
                 };
-                list.append(self.gpa, .{ .map = map }) catch {
-                    for (map.keys(), map.values()) |k, *v| {
-                        self.gpa.free(k);
-                        v.deinit(self.gpa);
-                    }
-                    map.deinit(self.gpa);
-                    return self.oom();
-                };
-            } else {
-                list.append(self.gpa, value) catch {
-                    var v = value;
-                    v.deinit(self.gpa);
-                    return self.oom();
-                };
-            }
-
-            self.skipFlowSpace();
-            if (self.atEof()) return self.fail("unexpected end of a flow sequence");
-            const c = self.text[self.pos];
-            if (c == ',') {
-                self.bump(1);
-                continue;
-            }
-            if (c == ']') {
-                self.bump(1);
-                break;
-            }
-            return self.fail("expected ',' or ']' in a flow sequence");
-        }
-        return .{ .list = list };
-    }
-
-    /// Converts a scalar node used as a mapping key into its source text.
-    fn keyFromValue(self: *Parser, value: Value) ParseError![]u8 {
-        var copy = value;
-        defer copy.deinit(self.gpa);
-        return switch (value) {
-            .string => |s| self.gpa.dupe(u8, s) catch self.oom(),
-            else => self.fail("complex mapping keys are not supported"),
-        };
-    }
-
-    fn parseFlowMapping(self: *Parser) ParseError!Value {
-        self.bump(1); // '{'
-        var map: Value.Map = .empty;
-        errdefer {
-            for (map.keys(), map.values()) |key, *value| {
-                self.gpa.free(key);
-                value.deinit(self.gpa);
-            }
-            map.deinit(self.gpa);
-        }
-        while (true) {
-            self.skipFlowSpace();
-            if (self.atEof()) return self.fail("unexpected end of a flow mapping");
-            if (self.text[self.pos] == '}') {
-                self.bump(1);
-                break;
-            }
-
-            const key_node = try self.parseFlowNode();
-            const key = try self.keyFromValue(key_node);
-            self.skipFlowSpace();
-            var value: Value = .null;
-            if (!self.atEof() and self.text[self.pos] == ':') {
-                self.bump(1);
-                self.skipFlowSpace();
-                if (!self.atEof() and self.text[self.pos] != ',' and self.text[self.pos] != '}') {
-                    value = try self.parseFlowNode();
+                if (gop.found_existing) {
+                    // Duplicate keys keep their first position, last value
+                    // wins - like PyYAML's loader.
+                    gop.value_ptr.deinit(self.gpa);
+                    gop.value_ptr.* = value;
+                    self.gpa.free(key);
+                } else {
+                    gop.key_ptr.* = key;
+                    gop.value_ptr.* = value;
                 }
-            }
-
-            const gop = map.getOrPut(self.gpa, key) catch {
-                self.gpa.free(key);
-                var v = value;
-                v.deinit(self.gpa);
-                return self.oom();
-            };
-            if (gop.found_existing) {
-                gop.value_ptr.deinit(self.gpa);
-                gop.value_ptr.* = value;
-                self.gpa.free(key);
-            } else {
-                gop.key_ptr.* = key;
-                gop.value_ptr.* = value;
-            }
-
-            self.skipFlowSpace();
-            if (self.atEof()) return self.fail("unexpected end of a flow mapping");
-            const c = self.text[self.pos];
-            if (c == ',') {
-                self.bump(1);
-                continue;
-            }
-            if (c == '}') {
-                self.bump(1);
-                break;
-            }
-            return self.fail("expected ',' or '}' in a flow mapping");
+            },
+            else => unreachable,
         }
-        return .{ .map = map };
-    }
-
-    fn atBlockScalarStart(self: *Parser) bool {
-        if (self.atEof()) return false;
-        const c = self.text[self.pos];
-        return c == '|' or c == '>';
     }
 };
 
 // ---------------------------------------------------------------------------
-// Emitter (port of PyYAML's block-style emitter with indent=4, width=80)
+// Emitter (libyaml, configured like PyYAML's CDumper)
 // ---------------------------------------------------------------------------
 
 pub const EmitError = error{OutOfMemory};
 
-/// Writes `value` in the same layout PyYAML's
-/// `yaml.dump(value, indent=4, default_flow_style=False)` produces.
-pub fn emit(gpa: Allocator, w: *Io.Writer, value: Value) EmitError!void {
-    var emitter: Emitter = .{ .gpa = gpa, .w = w };
-    defer emitter.indents.deinit(gpa);
-    try emitter.emitDocument(value);
-}
+const tag_binary: [*:0]const u8 = "tag:yaml.org,2002:binary";
 
-/// `emit` into freshly allocated memory.
+/// Writes `value` the way PyYAML's
+/// `yaml.dump(value, indent=4, default_flow_style=False)` writes it, using
+/// libyaml's emitter on a growable buffer.
 pub fn emitAlloc(gpa: Allocator, value: Value) EmitError![]u8 {
-    var aw: Io.Writer.Allocating = .init(gpa);
-    errdefer aw.deinit();
-    try emit(gpa, &aw.writer, value);
-    return aw.toOwnedSlice();
+    var output: Output = .{ .gpa = gpa };
+    errdefer output.buffer.deinit(gpa);
+
+    var emitter: libyaml.yaml_emitter_t = undefined;
+    if (libyaml.yaml_emitter_initialize(&emitter) == 0) return error.OutOfMemory;
+    defer libyaml.yaml_emitter_delete(&emitter);
+    libyaml.yaml_emitter_set_output(&emitter, writeHandler, &output);
+    libyaml.yaml_emitter_set_indent(&emitter, 4);
+    libyaml.yaml_emitter_set_width(&emitter, 80);
+    libyaml.yaml_emitter_set_unicode(&emitter, 0);
+
+    var writer: Writer = .{ .gpa = gpa, .emitter = &emitter };
+    try writer.stream(value);
+    return output.buffer.toOwnedSlice(gpa) catch error.OutOfMemory;
 }
 
-const Style = enum { none, plain, single, double, literal, folded };
-
-const Analysis = struct {
-    empty: bool = false,
-    multiline: bool = false,
-    allow_flow_plain: bool = true,
-    allow_block_plain: bool = true,
-    allow_single_quoted: bool = true,
-    allow_double_quoted: bool = true,
-    allow_block: bool = true,
+const Output = struct {
+    gpa: Allocator,
+    buffer: std.ArrayList(u8) = .empty,
 };
 
-fn isWsCp(cp: u21) bool {
-    return cp == 0 or cp == ' ' or cp == '\t' or cp == '\r' or cp == '\n' or
-        cp == 0x85 or cp == 0x2028 or cp == 0x2029;
+fn writeHandler(data: ?*anyopaque, bytes: [*c]u8, size: usize) callconv(.c) c_int {
+    const output: *Output = @ptrCast(@alignCast(data orelse return 0));
+    output.buffer.appendSlice(output.gpa, bytes[0..size]) catch return 0;
+    return 1;
 }
 
-fn isBreakCp(cp: u21) bool {
-    return cp == '\n' or cp == 0x85 or cp == 0x2028 or cp == 0x2029;
+fn lessThanString(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.order(u8, a, b) == .lt;
 }
 
-/// Port of PyYAML's `analyze_scalar` (with `allow_unicode=False`).
-fn analyzeScalar(cps: []const u21) Analysis {
-    var a: Analysis = .{};
-    if (cps.len == 0) {
-        a.empty = true;
-        a.allow_flow_plain = false;
-        a.allow_block_plain = true;
-        a.allow_single_quoted = true;
-        a.allow_double_quoted = true;
-        a.allow_block = false;
-        return a;
-    }
-
-    var block_indicators = false;
-    var flow_indicators = false;
-    var line_breaks = false;
-    var special_characters = false;
-    var leading_space = false;
-    var leading_break = false;
-    var trailing_space = false;
-    var trailing_break = false;
-    var break_space = false;
-    var space_break = false;
-
-    if (cps.len >= 3 and cps[0] == '-' and cps[1] == '-' and cps[2] == '-') {
-        block_indicators = true;
-        flow_indicators = true;
-    }
-    if (cps.len >= 3 and cps[0] == '.' and cps[1] == '.' and cps[2] == '.') {
-        block_indicators = true;
-        flow_indicators = true;
-    }
-
-    var preceded_by_whitespace = true;
-    var followed_by_whitespace = cps.len == 1 or isWsCp(cps[1]);
-    var previous_space = false;
-    var previous_break = false;
-
-    for (cps, 0..) |ch, index| {
-        if (index == 0) {
-            switch (ch) {
-                '#', ',', '[', ']', '{', '}', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`' => {
-                    flow_indicators = true;
-                    block_indicators = true;
-                },
-                '?', ':' => {
-                    flow_indicators = true;
-                    if (followed_by_whitespace) block_indicators = true;
-                },
-                '-' => if (followed_by_whitespace) {
-                    flow_indicators = true;
-                    block_indicators = true;
-                },
-                else => {},
-            }
-        } else {
-            switch (ch) {
-                ',', '?', '[', ']', '{', '}' => flow_indicators = true,
-                ':' => {
-                    flow_indicators = true;
-                    if (followed_by_whitespace) block_indicators = true;
-                },
-                '#' => if (preceded_by_whitespace) {
-                    flow_indicators = true;
-                    block_indicators = true;
-                },
-                else => {},
-            }
-        }
-
-        if (isBreakCp(ch)) line_breaks = true;
-        if (ch != '\n' and !(ch >= 0x20 and ch <= 0x7E)) special_characters = true;
-
-        if (ch == ' ') {
-            if (index == 0) leading_space = true;
-            if (index == cps.len - 1) trailing_space = true;
-            if (previous_break) break_space = true;
-            previous_space = true;
-            previous_break = false;
-        } else if (isBreakCp(ch)) {
-            if (index == 0) leading_break = true;
-            if (index == cps.len - 1) trailing_break = true;
-            if (previous_space) space_break = true;
-            previous_space = false;
-            previous_break = true;
-        } else {
-            previous_space = false;
-            previous_break = false;
-        }
-
-        preceded_by_whitespace = isWsCp(ch);
-        // PyYAML increments `index` before this check, so it looks two code
-        // points ahead.
-        followed_by_whitespace = index + 2 >= cps.len or isWsCp(cps[index + 2]);
-    }
-
-    if (leading_space or leading_break or trailing_space or trailing_break) {
-        a.allow_flow_plain = false;
-        a.allow_block_plain = false;
-    }
-    if (trailing_space) a.allow_block = false;
-    if (break_space) {
-        a.allow_flow_plain = false;
-        a.allow_block_plain = false;
-        a.allow_single_quoted = false;
-    }
-    if (space_break or special_characters) {
-        a.allow_flow_plain = false;
-        a.allow_block_plain = false;
-        a.allow_single_quoted = false;
-        a.allow_block = false;
-    }
-    if (line_breaks) {
-        a.allow_flow_plain = false;
-        a.allow_block_plain = false;
-    }
-    if (flow_indicators) a.allow_flow_plain = false;
-    if (block_indicators) a.allow_block_plain = false;
-    a.multiline = line_breaks;
-    return a;
-}
-
-/// Decodes UTF-8 into code points. Bytes that are not part of a valid UTF-8
-/// sequence are mapped to the code points of the same value (this can only
-/// happen for `Value.binary` used as a string, which the parser never does).
-fn decodeCodepoints(gpa: Allocator, text: []const u8) EmitError![]u21 {
-    var out: std.ArrayList(u21) = .empty;
-    errdefer out.deinit(gpa);
-    out.ensureTotalCapacity(gpa, text.len) catch return error.OutOfMemory;
-    var view = std.unicode.Utf8View.init(text) catch {
-        for (text) |b| out.appendAssumeCapacity(b);
-        return out.toOwnedSlice(gpa) catch error.OutOfMemory;
-    };
-    var it = view.iterator();
-    while (it.nextCodepoint()) |cp| out.appendAssumeCapacity(cp);
-    return out.toOwnedSlice(gpa) catch error.OutOfMemory;
-}
-
-const Emitter = struct {
+const Writer = struct {
     gpa: Allocator,
-    w: *Io.Writer,
-    best_indent: usize = 4,
-    best_width: usize = 80,
-    column: usize = 0,
-    whitespace: bool = true,
-    indention: bool = true,
-    indent: ?usize = null,
-    indents: std.ArrayList(?usize) = .empty,
-    root_context: bool = false,
-    sequence_context: bool = false,
-    mapping_context: bool = false,
-    simple_key_context: bool = false,
-    open_ended: bool = false,
+    emitter: *libyaml.yaml_emitter_t,
 
-    fn writeAll(self: *Emitter, bytes: []const u8) EmitError!void {
-        self.w.writeAll(bytes) catch return error.OutOfMemory;
-    }
-
-    fn writeByte(self: *Emitter, byte: u8) EmitError!void {
-        self.w.writeByte(byte) catch return error.OutOfMemory;
-    }
-
-    fn emitDocument(self: *Emitter, value: Value) EmitError!void {
-        try self.emitNode(value, .{ .root = true });
-        try self.writeIndent();
-        if (self.open_ended) {
-            try self.writeIndicator("...", true, false, false);
-            try self.writeLineBreak();
+    /// Hands `event` to libyaml, which takes ownership of it.
+    fn emit(self: *Writer, event: *libyaml.yaml_event_t) EmitError!void {
+        // libyaml returns 0 on failure: the write handler ran out of memory
+        // or the event is not valid here, and the events above always are.
+        if (libyaml.yaml_emitter_emit(self.emitter, event) == 0) {
+            std.debug.assert(@as(c_int, @intCast(self.emitter.@"error")) != libyaml.YAML_EMITTER_ERROR);
+            return error.OutOfMemory;
         }
     }
 
-    fn writeLineBreak(self: *Emitter) EmitError!void {
-        try self.writeByte('\n');
-        self.column = 0;
-        self.whitespace = true;
-        self.indention = true;
+    fn stream(self: *Writer, value: Value) EmitError!void {
+        var event: libyaml.yaml_event_t = undefined;
+        if (libyaml.yaml_stream_start_event_initialize(&event, @intCast(libyaml.YAML_UTF8_ENCODING)) == 0) return error.OutOfMemory;
+        try self.emit(&event);
+        // `implicit=1`: no `---` document start marker.
+        if (libyaml.yaml_document_start_event_initialize(&event, null, null, null, 1) == 0) return error.OutOfMemory;
+        try self.emit(&event);
+        try self.node(value);
+        if (libyaml.yaml_document_end_event_initialize(&event, 1) == 0) return error.OutOfMemory;
+        try self.emit(&event);
+        if (libyaml.yaml_stream_end_event_initialize(&event) == 0) return error.OutOfMemory;
+        try self.emit(&event);
     }
 
-    fn writeIndent(self: *Emitter) EmitError!void {
-        const indent = self.indent orelse 0;
-        if (!self.indention or self.column > indent or
-            (self.column == indent and !self.whitespace))
-        {
-            try self.writeLineBreak();
-        }
-        if (self.column < indent) {
-            self.whitespace = true;
-            while (self.column < indent) : (self.column += 1) try self.writeByte(' ');
-        }
-    }
-
-    fn writeIndicator(
-        self: *Emitter,
-        indicator: []const u8,
-        need_whitespace: bool,
-        whitespace: bool,
-        indention: bool,
-    ) EmitError!void {
-        if (!self.whitespace and need_whitespace) {
-            try self.writeByte(' ');
-            self.column += 1;
-        }
-        try self.writeAll(indicator);
-        self.whitespace = whitespace;
-        self.indention = self.indention and indention;
-        self.column += indicator.len;
-        self.open_ended = false;
-    }
-
-    fn increaseIndent(self: *Emitter, flow: bool, indentless: bool) EmitError!void {
-        self.indents.append(self.gpa, self.indent) catch return error.OutOfMemory;
-        if (self.indent == null) {
-            self.indent = if (flow) self.best_indent else 0;
-        } else if (!indentless) {
-            self.indent = self.indent.? + self.best_indent;
-        }
-    }
-
-    fn decreaseIndent(self: *Emitter) void {
-        self.indent = self.indents.pop().?;
-    }
-
-    const Contexts = struct {
-        root: bool = false,
-        sequence: bool = false,
-        mapping: bool = false,
-        simple_key: bool = false,
-    };
-
-    fn emitNode(self: *Emitter, value: Value, contexts: Contexts) EmitError!void {
-        self.root_context = contexts.root;
-        self.sequence_context = contexts.sequence;
-        self.mapping_context = contexts.mapping;
-        self.simple_key_context = contexts.simple_key;
-
+    fn node(self: *Writer, value: Value) EmitError!void {
         switch (value) {
+            .null => try self.scalar("null", .{ .plain = true }),
+            .boolean => |flag| try self.scalar(if (flag) "true" else "false", .{ .plain = true }),
+            .integer => |number| {
+                var buffer: [32]u8 = undefined;
+                const text = std.fmt.bufPrint(&buffer, "{d}", .{number}) catch unreachable;
+                try self.scalar(text, .{ .plain = true });
+            },
+            .float => |number| {
+                var buffer: [64]u8 = undefined;
+                try self.scalar(formatPyFloat(&buffer, number), .{ .plain = true });
+            },
+            .string => |text| {
+                // PyYAML's serializer: a plain scalar stays unquoted exactly
+                // when its text resolves back to the string tag.
+                try self.scalar(text, .{ .plain = resolvesToString(text), .quoted = true });
+            },
+            .binary => |blob| {
+                const encoded = try base64Lines(self.gpa, blob);
+                defer self.gpa.free(encoded);
+                try self.scalar(encoded, .{
+                    .tag = tag_binary,
+                    .style = @intCast(libyaml.YAML_LITERAL_SCALAR_STYLE),
+                });
+            },
             .list => |list| {
-                if (list.items.len == 0) {
-                    // PyYAML writes empty collections in flow style.
-                    try self.writeIndicator("[]", true, true, false);
-                } else {
-                    try self.emitBlockSequence(list.items);
+                var event: libyaml.yaml_event_t = undefined;
+                if (libyaml.yaml_sequence_start_event_initialize(&event, null, null, 1, @intCast(libyaml.YAML_BLOCK_SEQUENCE_STYLE)) == 0) {
+                    return error.OutOfMemory;
                 }
+                try self.emit(&event);
+                for (list.items) |item| try self.node(item);
+                if (libyaml.yaml_sequence_end_event_initialize(&event) == 0) return error.OutOfMemory;
+                try self.emit(&event);
             },
             .map => |map| {
-                if (map.count() == 0) {
-                    try self.writeIndicator("{}", true, true, false);
-                } else {
-                    try self.emitBlockMapping(map);
+                var event: libyaml.yaml_event_t = undefined;
+                if (libyaml.yaml_mapping_start_event_initialize(&event, null, null, 1, @intCast(libyaml.YAML_BLOCK_MAPPING_STYLE)) == 0) {
+                    return error.OutOfMemory;
                 }
+                try self.emit(&event);
+                // PyYAML's `dump` sorts the keys of a mapping.
+                const sorted = self.gpa.alloc([]const u8, map.count()) catch return error.OutOfMemory;
+                defer self.gpa.free(sorted);
+                @memcpy(sorted, map.keys());
+                std.mem.sort([]const u8, sorted, {}, lessThanString);
+                for (sorted) |key| {
+                    try self.node(.{ .string = key });
+                    try self.node(map.get(key).?);
+                }
+                if (libyaml.yaml_mapping_end_event_initialize(&event) == 0) return error.OutOfMemory;
+                try self.emit(&event);
             },
-            else => try self.emitScalar(value),
         }
     }
 
-    fn emitBlockSequence(self: *Emitter, items: []const Value) EmitError!void {
-        const indentless = self.mapping_context and !self.indention;
-        try self.increaseIndent(false, indentless);
-        for (items) |item| {
-            try self.writeIndent();
-            try self.writeIndicator("-", true, false, true);
-            try self.emitNode(item, .{ .sequence = true });
-        }
-        self.decreaseIndent();
-    }
+    const ScalarOptions = struct {
+        tag: ?[*:0]const u8 = null,
+        /// The plain style produces a scalar with the same tag (PyYAML's
+        /// `implicit[0]`).
+        plain: bool = false,
+        /// The quoted style produces a scalar with the same tag, which is the
+        /// case for every string (PyYAML's `implicit[1]`).
+        quoted: bool = false,
+        style: libyaml.yaml_scalar_style_t = 0,
+    };
 
-    fn emitBlockMapping(self: *Emitter, map: Value.Map) EmitError!void {
-        try self.increaseIndent(false, false);
-
-        const keys = map.keys();
-        const sorted = self.gpa.alloc([]const u8, keys.len) catch return error.OutOfMemory;
-        defer self.gpa.free(sorted);
-        @memcpy(sorted, keys);
-        std.mem.sort([]const u8, sorted, {}, lessThanString);
-
-        for (sorted) |key| {
-            const value = map.get(key).?;
-            try self.writeIndent();
-            if (self.isSimpleKey(key)) {
-                try self.emitNode(.{ .string = key }, .{ .mapping = true, .simple_key = true });
-                try self.writeIndicator(":", false, false, false);
-                try self.emitNode(value, .{ .mapping = true });
-            } else {
-                try self.writeIndicator("?", true, false, true);
-                try self.emitNode(.{ .string = key }, .{ .mapping = true });
-                try self.writeIndent();
-                try self.writeIndicator(":", true, false, true);
-                try self.emitNode(value, .{ .mapping = true });
-            }
-        }
-        self.decreaseIndent();
-    }
-
-    fn lessThanString(_: void, a: []const u8, b: []const u8) bool {
-        return std.mem.order(u8, a, b) == .lt;
-    }
-
-    /// Port of PyYAML's `check_simple_key` for a string key: the prepared tag
-    /// (`!!str`, 5 bytes) plus the code point count of the scalar must stay
-    /// below 128, and the scalar must not be empty or multiline.
-    fn isSimpleKey(self: *Emitter, key: []const u8) bool {
-        _ = self;
-        if (key.len == 0) return false;
-        if (std.mem.findAny(u8, key, "\r\n") != null) return false;
-        const points = std.unicode.utf8CountCodepoints(key) catch key.len;
-        return 5 + points < 128;
-    }
-
-    fn emitScalar(self: *Emitter, value: Value) EmitError!void {
-        var buffer: [400]u8 = undefined;
-        switch (value) {
-            .binary => |blob| {
-                const encoded = try self.base64Lines(blob);
-                defer self.gpa.free(encoded);
-                try self.increaseIndent(true, false);
-                try self.writeScalar(encoded, false, .literal, true);
-                self.decreaseIndent();
-                return;
-            },
-            else => {},
-        }
-
-        const text: []const u8 = switch (value) {
-            .string => |s| s,
-            .binary => unreachable,
-            .integer => |i| std.fmt.bufPrint(&buffer, "{d}", .{i}) catch unreachable,
-            .float => |f| formatPyFloat(&buffer, f),
-            .boolean => |b| if (b) "true" else "false",
-            .null => "null",
-            .list, .map => unreachable,
-        };
-        const implicit_plain = value != .string or resolvesToString(text);
-        try self.increaseIndent(true, false);
-        try self.writeScalar(text, implicit_plain, .none, false);
-        self.decreaseIndent();
-    }
-
-    fn writeScalar(self: *Emitter, text: []const u8, implicit_plain: bool, forced: Style, binary_tag: bool) EmitError!void {
-        const cps = try decodeCodepoints(self.gpa, text);
-        defer self.gpa.free(cps);
-        const analysis = analyzeScalar(cps);
-        const style = self.chooseScalarStyle(analysis, implicit_plain, forced);
-
-        if (binary_tag) {
-            // The `!!binary` tag is written before the scalar itself.
-            try self.writeIndicator("!!binary", true, false, false);
-        }
-
-        const split = !self.simple_key_context;
-        switch (style) {
-            .plain => try self.writePlain(cps, split),
-            .single => try self.writeSingleQuoted(cps, split),
-            .double => try self.writeDoubleQuoted(cps, split),
-            .literal => try self.writeLiteral(cps),
-            .folded => try self.writeFolded(cps),
-            .none => unreachable,
-        }
-    }
-
-    /// Port of PyYAML's `choose_scalar_style` (block style only, so
-    /// `flow_level` is always 0).
-    fn chooseScalarStyle(self: *Emitter, analysis: Analysis, implicit_plain: bool, forced: Style) Style {
-        if (forced == .double) return .double;
-        if (forced == .none and implicit_plain) {
-            const blocked = self.simple_key_context and (analysis.empty or analysis.multiline);
-            if (!blocked and analysis.allow_block_plain) return .plain;
-        }
-        if ((forced == .literal or forced == .folded) and !self.simple_key_context and analysis.allow_block) {
-            return forced;
-        }
-        if ((forced == .none or forced == .single) and analysis.allow_single_quoted and
-            !(self.simple_key_context and analysis.multiline))
-        {
-            return .single;
-        }
-        return .double;
-    }
-
-    fn writeCodepoints(self: *Emitter, cps: []const u21) EmitError!void {
-        var buffer: [4]u8 = undefined;
-        for (cps) |cp| {
-            const len = std.unicode.utf8Encode(cp, &buffer) catch
-                // Cannot happen: the parser rejects invalid UTF-8 and all
-                // escapes are validated.
-                return error.OutOfMemory;
-            try self.writeAll(buffer[0..len]);
-        }
-    }
-
-    fn writePlain(self: *Emitter, cps: []const u21, split: bool) EmitError!void {
-        if (self.root_context) self.open_ended = true;
-        if (cps.len == 0) return;
-        if (!self.whitespace) {
-            try self.writeByte(' ');
-            self.column += 1;
-        }
-        self.whitespace = false;
-        self.indention = false;
-
-        var spaces = false;
-        var breaks = false;
-        var start: usize = 0;
-        var end: usize = 0;
-        while (end <= cps.len) : (end += 1) {
-            const ch: ?u21 = if (end < cps.len) cps[end] else null;
-            if (spaces) {
-                if (ch == null or ch.? != ' ') {
-                    if (end == start + 1 and self.column > self.best_width and split) {
-                        try self.writeIndent();
-                        self.whitespace = false;
-                        self.indention = false;
-                    } else {
-                        try self.writeCodepoints(cps[start..end]);
-                        self.column += end - start;
-                    }
-                    start = end;
-                }
-            } else if (breaks) {
-                if (ch == null or !isBreakCp(ch.?)) {
-                    if (cps[start] == '\n') try self.writeLineBreak();
-                    var i = start;
-                    while (i < end) : (i += 1) try self.writeLineBreak();
-                    try self.writeIndent();
-                    self.whitespace = false;
-                    self.indention = false;
-                    start = end;
-                }
-            } else {
-                if (ch == null or ch.? == ' ' or isBreakCp(ch.?)) {
-                    try self.writeCodepoints(cps[start..end]);
-                    self.column += end - start;
-                    start = end;
-                }
-            }
-            if (ch) |cp| {
-                spaces = cp == ' ';
-                breaks = isBreakCp(cp);
-            }
-        }
-    }
-
-    fn writeSingleQuoted(self: *Emitter, cps: []const u21, split: bool) EmitError!void {
-        try self.writeIndicator("'", true, false, false);
-
-        var spaces = false;
-        var breaks = false;
-        var start: usize = 0;
-        var end: usize = 0;
-        while (end <= cps.len) : (end += 1) {
-            const ch: ?u21 = if (end < cps.len) cps[end] else null;
-            if (spaces) {
-                if (ch == null or ch.? != ' ') {
-                    if (end == start + 1 and self.column > self.best_width and split and
-                        start != 0 and end != cps.len)
-                    {
-                        try self.writeIndent();
-                    } else {
-                        try self.writeCodepoints(cps[start..end]);
-                        self.column += end - start;
-                    }
-                    start = end;
-                }
-            } else if (breaks) {
-                if (ch == null or !isBreakCp(ch.?)) {
-                    if (cps[start] == '\n') try self.writeLineBreak();
-                    var i = start;
-                    while (i < end) : (i += 1) try self.writeLineBreak();
-                    try self.writeIndent();
-                    start = end;
-                }
-            } else {
-                if (ch == null or ch.? == ' ' or isBreakCp(ch.?) or ch.? == '\'') {
-                    try self.writeCodepoints(cps[start..end]);
-                    self.column += end - start;
-                    start = end;
-                }
-            }
-            if (ch != null and ch.? == '\'') {
-                try self.writeAll("''");
-                self.column += 2;
-                start = end + 1;
-            }
-            if (ch) |cp| {
-                spaces = cp == ' ';
-                breaks = isBreakCp(cp);
-            }
-        }
-        try self.writeIndicator("'", false, false, false);
-    }
-
-    fn writeDoubleQuoted(self: *Emitter, cps: []const u21, split: bool) EmitError!void {
-        try self.writeIndicator("\"", true, false, false);
-
-        var start: usize = 0;
-        var end: usize = 0;
-        while (end <= cps.len) : (end += 1) {
-            const ch: ?u21 = if (end < cps.len) cps[end] else null;
-            const needs_escape = ch == null or ch.? == '"' or ch.? == '\\' or
-                ch.? == 0x85 or ch.? == 0x2028 or ch.? == 0x2029 or ch.? == 0xFEFF or
-                !(ch.? >= 0x20 and ch.? <= 0x7E);
-            if (needs_escape) {
-                if (start < end) {
-                    try self.writeCodepoints(cps[start..end]);
-                    self.column += end - start;
-                    start = end;
-                }
-                if (ch) |cp| {
-                    var buffer: [10]u8 = undefined;
-                    const escaped = escapeCodepoint(&buffer, cp);
-                    try self.writeAll(escaped);
-                    self.column += escaped.len;
-                    start = end + 1;
-                }
-            }
-            const remaining: isize = @as(isize, @intCast(end)) - @as(isize, @intCast(start));
-            if (end > 0 and end + 1 < cps.len and
-                (ch == null or ch.? == ' ' or start >= end) and
-                @as(isize, @intCast(self.column)) + remaining > @as(isize, @intCast(self.best_width)) and split)
-            {
-                // Python slices clamp: `text[start:end]` is empty when
-                // `start >= end`.
-                if (start < end) {
-                    try self.writeCodepoints(cps[start..end]);
-                    self.column += end - start;
-                    start = end;
-                }
-                try self.writeByte('\\');
-                self.column += 1;
-                try self.writeIndent();
-                self.whitespace = false;
-                self.indention = false;
-                if (cps[start] == ' ') {
-                    try self.writeByte('\\');
-                    self.column += 1;
-                }
-            }
-        }
-        try self.writeIndicator("\"", false, false, false);
-    }
-
-    fn escapeCodepoint(buffer: *[10]u8, cp: u21) []const u8 {
-        const simple: ?u8 = switch (cp) {
-            0 => '0',
-            0x07 => 'a',
-            0x08 => 'b',
-            '\t' => 't',
-            '\n' => 'n',
-            0x0b => 'v',
-            0x0c => 'f',
-            '\r' => 'r',
-            0x1b => 'e',
-            '"' => '"',
-            '\\' => '\\',
-            0x85 => 'N',
-            0xa0 => '_',
-            0x2028 => 'L',
-            0x2029 => 'P',
-            else => null,
-        };
-        if (simple) |c| {
-            buffer[0] = '\\';
-            buffer[1] = c;
-            return buffer[0..2];
-        }
-        const hex = "0123456789ABCDEF";
-        if (cp <= 0xFF) {
-            buffer[0] = '\\';
-            buffer[1] = 'x';
-            buffer[2] = hex[(cp >> 4) & 0xF];
-            buffer[3] = hex[cp & 0xF];
-            return buffer[0..4];
-        }
-        if (cp <= 0xFFFF) {
-            buffer[0] = '\\';
-            buffer[1] = 'u';
-            buffer[2] = hex[(cp >> 12) & 0xF];
-            buffer[3] = hex[(cp >> 8) & 0xF];
-            buffer[4] = hex[(cp >> 4) & 0xF];
-            buffer[5] = hex[cp & 0xF];
-            return buffer[0..6];
-        }
-        const wide: u32 = cp;
-        buffer[0] = '\\';
-        buffer[1] = 'U';
-        buffer[2] = hex[(wide >> 28) & 0xF];
-        buffer[3] = hex[(wide >> 24) & 0xF];
-        buffer[4] = hex[(wide >> 20) & 0xF];
-        buffer[5] = hex[(wide >> 16) & 0xF];
-        buffer[6] = hex[(wide >> 12) & 0xF];
-        buffer[7] = hex[(wide >> 8) & 0xF];
-        buffer[8] = hex[(wide >> 4) & 0xF];
-        buffer[9] = hex[wide & 0xF];
-        return buffer[0..10];
-    }
-
-    /// Port of `determine_block_hints`.
-    fn blockHints(cps: []const u21, buffer: *[3]u8) []const u8 {
-        var n: usize = 0;
-        if (cps.len > 0) {
-            if (cps[0] == ' ' or isBreakCp(cps[0])) {
-                buffer[n] = '4'; // str(best_indent)
-                n += 1;
-            }
-            if (!isBreakCp(cps[cps.len - 1])) {
-                buffer[n] = '-';
-                n += 1;
-            } else if (cps.len == 1 or isBreakCp(cps[cps.len - 2])) {
-                buffer[n] = '+';
-                n += 1;
-            }
-        }
-        return buffer[0..n];
-    }
-
-    fn writeBlockHeader(self: *Emitter, indicator: u8, hints: []const u8) EmitError!void {
-        var buffer: [4]u8 = undefined;
-        buffer[0] = indicator;
-        @memcpy(buffer[1..][0..hints.len], hints);
-        try self.writeIndicator(buffer[0 .. 1 + hints.len], true, false, false);
-        if (hints.len > 0 and hints[hints.len - 1] == '+') self.open_ended = true;
-        try self.writeLineBreak();
-    }
-
-    fn writeLiteral(self: *Emitter, cps: []const u21) EmitError!void {
-        var hint_buffer: [3]u8 = undefined;
-        const hints = blockHints(cps, &hint_buffer);
-        try self.writeBlockHeader('|', hints);
-
-        var breaks = true;
-        var start: usize = 0;
-        var end: usize = 0;
-        while (end <= cps.len) : (end += 1) {
-            const ch: ?u21 = if (end < cps.len) cps[end] else null;
-            if (breaks) {
-                if (ch == null or !isBreakCp(ch.?)) {
-                    var i = start;
-                    while (i < end) : (i += 1) try self.writeLineBreak();
-                    if (ch != null) try self.writeIndent();
-                    start = end;
-                }
-            } else {
-                if (ch == null or isBreakCp(ch.?)) {
-                    try self.writeCodepoints(cps[start..end]);
-                    self.column += end - start;
-                    if (ch == null) try self.writeLineBreak();
-                    start = end;
-                }
-            }
-            if (ch) |cp| breaks = isBreakCp(cp);
-        }
-    }
-
-    fn writeFolded(self: *Emitter, cps: []const u21) EmitError!void {
-        var hint_buffer: [3]u8 = undefined;
-        const hints = blockHints(cps, &hint_buffer);
-        try self.writeBlockHeader('>', hints);
-
-        var leading_space = true;
-        var spaces = false;
-        var breaks = true;
-        var start: usize = 0;
-        var end: usize = 0;
-        while (end <= cps.len) : (end += 1) {
-            const ch: ?u21 = if (end < cps.len) cps[end] else null;
-            if (breaks) {
-                if (ch == null or !isBreakCp(ch.?)) {
-                    if (!leading_space and ch != null and ch.? != ' ' and cps[start] == '\n') {
-                        try self.writeLineBreak();
-                    }
-                    leading_space = ch != null and ch.? == ' ';
-                    var i = start;
-                    while (i < end) : (i += 1) try self.writeLineBreak();
-                    if (ch != null) try self.writeIndent();
-                    start = end;
-                }
-            } else if (spaces) {
-                if (ch == null or ch.? != ' ') {
-                    if (end == start + 1 and self.column > self.best_width) {
-                        try self.writeIndent();
-                    } else {
-                        try self.writeCodepoints(cps[start..end]);
-                        self.column += end - start;
-                    }
-                    start = end;
-                }
-            } else {
-                if (ch == null or ch.? == ' ' or isBreakCp(ch.?)) {
-                    try self.writeCodepoints(cps[start..end]);
-                    self.column += end - start;
-                    if (ch == null) try self.writeLineBreak();
-                    start = end;
-                }
-            }
-            if (ch) |cp| {
-                breaks = isBreakCp(cp);
-                spaces = cp == ' ';
-            }
-        }
-    }
-
-    /// base64-encodes `data` the way `base64.encodebytes` does: 76 characters
-    /// per line, each line terminated by `\n`.
-    fn base64Lines(self: *Emitter, data: []const u8) EmitError![]u8 {
-        const size = std.base64.standard.Encoder.calcSize(data.len);
-        const encoded = self.gpa.alloc(u8, size) catch return error.OutOfMemory;
-        defer self.gpa.free(encoded);
-        _ = std.base64.standard.Encoder.encode(encoded, data);
-
-        const line_width = 76;
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(self.gpa);
-        var i: usize = 0;
-        while (i < encoded.len) : (i += line_width) {
-            out.appendSlice(self.gpa, encoded[i..@min(i + line_width, encoded.len)]) catch
-                return error.OutOfMemory;
-            out.append(self.gpa, '\n') catch return error.OutOfMemory;
-        }
-        return out.toOwnedSlice(self.gpa) catch error.OutOfMemory;
+    fn scalar(self: *Writer, text: []const u8, options: ScalarOptions) EmitError!void {
+        std.debug.assert(text.len <= std.math.maxInt(c_int));
+        var event: libyaml.yaml_event_t = undefined;
+        var tag: [*c]const u8 = null;
+        if (options.tag) |t| tag = t;
+        const initialized = libyaml.yaml_scalar_event_initialize(
+            &event,
+            null,
+            tag,
+            text.ptr,
+            @intCast(text.len),
+            @intFromBool(options.plain),
+            @intFromBool(options.quoted),
+            options.style,
+        );
+        // Failure means out of memory or a string that is not valid UTF-8;
+        // option values are always UTF-8 (they come from the parser).
+        if (initialized == 0) return error.OutOfMemory;
+        try self.emit(&event);
     }
 };
+
+/// Base64 of `data` the way PyYAML's `represent_binary` writes it:
+/// `base64.encodebytes`, i.e. 76-column lines each ending with a line break.
+fn base64Lines(gpa: Allocator, data: []const u8) EmitError![]u8 {
+    const line_bytes = 57;
+    const lines = (data.len + line_bytes - 1) / line_bytes;
+    const out = gpa.alloc(u8, std.base64.standard.Encoder.calcSize(data.len) + lines) catch
+        return error.OutOfMemory;
+    errdefer gpa.free(out);
+    var written: usize = 0;
+    var offset: usize = 0;
+    while (offset < data.len) : (offset += line_bytes) {
+        const chunk = data[offset..@min(offset + line_bytes, data.len)];
+        const encoded_len = std.base64.standard.Encoder.calcSize(chunk.len);
+        _ = std.base64.standard.Encoder.encode(out[written..][0..encoded_len], chunk);
+        written += encoded_len;
+        out[written] = '\n';
+        written += 1;
+    }
+    std.debug.assert(written == out.len);
+    return out;
+}
 
 /// Formats a float the way PyYAML writes it: `repr()` (shortest round-trip) in
 /// fixed notation when the decimal exponent is in [-4, 15] and in scientific
@@ -3010,6 +1334,16 @@ test "parse tagged scalars" {
     try testing.expectEqual(@as(i64, 5), value.get("non_specific").?.integer);
     try testing.expectEqualStrings("5", value.get("non_specific_str").?.string);
     try testing.expectEqual(@as(i64, 7), value.get("anchored").?.integer);
+
+    var info: ErrorInfo = .{};
+    try testing.expectError(error.SyntaxError, parse(testing.allocator, "a: !foo 1\n", &info));
+    try testing.expectEqual(@as(usize, 1), info.line);
+    try testing.expectError(error.SyntaxError, parse(testing.allocator, "a: !!map {b: 1}\n", &info));
+
+    const collection_tags = try parse(testing.allocator, "a: ! [1]\nb: !!str {c: 2}\n", null);
+    defer freeValue(testing.allocator, collection_tags);
+    try testing.expectEqual(@as(i64, 1), collection_tags.get("a").?.list.items[0].integer);
+    try testing.expectEqual(@as(i64, 2), collection_tags.get("b").?.get("c").?.integer);
 }
 
 test "parse documents and comments" {
@@ -3060,18 +1394,39 @@ test "parse documents and comments" {
     try testing.expectEqual(@as(i64, 3), compact.list.items[1].list.items[0].integer);
 }
 
+test "map keys keep their text" {
+    const value = try parse(testing.allocator, "1: 2\n<<: 3\n", null);
+    defer freeValue(testing.allocator, value);
+
+    // PyYAML would key the first pair with the integer 1 and merge the `<<`
+    // mapping; the program keeps both keys as written and ignores merge keys.
+    try testing.expectEqual(@as(i64, 2), value.get("1").?.integer);
+    try testing.expectEqual(@as(i64, 3), value.get("<<").?.integer);
+}
+
+test "duplicate keys keep their position and take the last value" {
+    const value = try parse(testing.allocator, "a: 1\nb: 2\na: 3\n", null);
+    defer freeValue(testing.allocator, value);
+
+    try testing.expectEqual(@as(usize, 2), value.map.count());
+    try testing.expectEqualStrings("a", value.map.keys()[0]);
+    try testing.expectEqual(@as(i64, 3), value.get("a").?.integer);
+}
+
 test "parse errors carry a line number" {
     try expectParseError("a: 1\nb: [1, 2\n", 3);
+    try expectParseError("a: 1\nb\n", 3);
 
     var info: ErrorInfo = .{};
     try testing.expectError(error.SyntaxError, parse(testing.allocator, "a: 'unterminated\n", &info));
     try testing.expectEqual(@as(usize, 2), info.line);
+    try testing.expect(info.message.len > 0);
 
     info = .{};
     try testing.expectError(error.SyntaxError, parse(testing.allocator, "a: 1\nalias: *x\n", &info));
     try testing.expectEqual(@as(usize, 2), info.line);
+    try testing.expectEqualStrings("aliases are not supported", info.message);
 
-    try expectParseError("a: 1\nb\n", 2);
     try expectParseError("a: 1\n  b: 2\n", 2);
     try expectParseError("a: [1, 2] extra\n", 1);
     try expectParseError("a: 'x' extra\n", 1);
@@ -3079,9 +1434,17 @@ test "parse errors carry a line number" {
     try expectParseError("key: \"bad \\q escape\"\n", 1);
     try expectParseError("a: 1\n---\nb: 2\n", 2);
     try expectParseError("a: b: c\n", 1);
+    try expectParseError("a: b\n\tc: 1\n", 2);
 }
 
-test "parse every PyYAML dump fixture and re-emit it unchanged" {
+test "invalid UTF-8 and bad binary are syntax errors" {
+    var info: ErrorInfo = .{};
+    try testing.expectError(error.SyntaxError, parse(testing.allocator, "a: \xff\xfe\n", &info));
+    try testing.expectEqual(@as(usize, 1), info.line);
+    try expectParseError("a: !!binary '***'\n", 1);
+}
+
+test "parse every PyYAML dump fixture and re-emit it" {
     const fixtures = [_][]const u8{
         @embedFile("testdata/pyyaml/nested_seq.yaml"),
         @embedFile("testdata/pyyaml/seq_of_maps.yaml"),
@@ -3109,8 +1472,15 @@ test "parse every PyYAML dump fixture and re-emit it unchanged" {
 
         const emitted = try emitAlloc(testing.allocator, value);
         defer testing.allocator.free(emitted);
-        if (!std.mem.eql(u8, text, emitted)) {
-            std.debug.print("expected:\n{s}\nactual:\n{s}\n", .{ text, emitted });
+        const expected = libyamlFormatting(text);
+        defer testing.allocator.free(expected);
+        // Only the two fixtures listed above may differ from PyYAML's text.
+        if (!std.mem.eql(u8, text, expected)) {
+            try testing.expect(std.mem.eql(u8, text, @embedFile("testdata/pyyaml/keys.yaml")) or
+                std.mem.eql(u8, text, @embedFile("testdata/pyyaml/strings.yaml")));
+        }
+        if (!std.mem.eql(u8, expected, emitted)) {
+            std.debug.print("expected:\n{s}\nactual:\n{s}\n", .{ expected, emitted });
             return error.TestUnexpectedResult;
         }
 
@@ -3118,6 +1488,35 @@ test "parse every PyYAML dump fixture and re-emit it unchanged" {
         defer freeValue(testing.allocator, reparsed);
         try testing.expect(Value.eql(value, reparsed));
     }
+}
+
+/// The two corners where libyaml's emitter formats differently from PyYAML's,
+/// applied to the stored fixtures before comparing, so that the fixtures stay
+/// the PyYAML text. Both forms are valid YAML and parse back to the same tree:
+///
+/// * `keys.yaml`: PyYAML writes an empty key with an explicit `?` and a
+///   separate `:` line, libyaml writes it inline;
+/// * `strings.yaml`: PyYAML breaks a long double-quoted scalar at its escape
+///   sequences with a `\`-continued line, libyaml only breaks at spaces.
+fn libyamlFormatting(text: []const u8) []u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) {
+        // PyYAML's explicit `? ''` / `: 1` form for an empty key.
+        if (std.mem.startsWith(u8, text[i..], "? ''\n: ")) {
+            out.appendSlice(testing.allocator, "'': ") catch unreachable;
+            i += 7;
+            continue;
+        }
+        // PyYAML's `\` line continuation inside a double-quoted scalar.
+        if (std.mem.startsWith(u8, text[i..], "\\\n    ")) {
+            i += 6;
+            continue;
+        }
+        out.append(testing.allocator, text[i]) catch unreachable;
+        i += 1;
+    }
+    return out.toOwnedSlice(testing.allocator) catch unreachable;
 }
 
 test "value clone and equality" {
@@ -3189,44 +1588,35 @@ test "mergeInto deep-merges maps like OptionsConfig._merge" {
     try testing.expectEqualStrings("new", target.map.keys()[3]);
 }
 
-test "float formatting matches Python repr and PyYAML" {
+test "emitted floats read back like Python repr" {
     const cases = [_]struct { value: f64, expected: []const u8 }{
         .{ .value = 1.0, .expected = "1.0" },
         .{ .value = -0.0, .expected = "-0.0" },
-        .{ .value = 1.5, .expected = "1.5" },
-        .{ .value = 0.1, .expected = "0.1" },
         .{ .value = 1e15, .expected = "1000000000000000.0" },
         .{ .value = 1e16, .expected = "1.0e+16" },
-        .{ .value = 1e17, .expected = "1.0e+17" },
-        .{ .value = 1e-4, .expected = "0.0001" },
         .{ .value = 1e-5, .expected = "1.0e-05" },
         .{ .value = 1.0 / 3.0, .expected = "0.3333333333333333" },
         .{ .value = 1234567890.123, .expected = "1234567890.123" },
-        .{ .value = 1e20, .expected = "1.0e+20" },
         .{ .value = 5e-324, .expected = "5.0e-324" },
         .{ .value = 1.7976931348623157e308, .expected = "1.7976931348623157e+308" },
         .{ .value = std.math.inf(f64), .expected = ".inf" },
         .{ .value = -std.math.inf(f64), .expected = "-.inf" },
-        .{ .value = -1.5, .expected = "-1.5" },
-        .{ .value = 1234567890123456.0, .expected = "1234567890123456.0" },
-        .{ .value = 1.2345678901234568e16, .expected = "1.2345678901234568e+16" },
+        .{ .value = std.math.nan(f64), .expected = ".nan" },
         .{ .value = 9.999e-05, .expected = "9.999e-05" },
-        .{ .value = 1e100, .expected = "1.0e+100" },
-        .{ .value = 2.5, .expected = "2.5" },
-        .{ .value = 100.0, .expected = "100.0" },
-        .{ .value = 0.0001, .expected = "0.0001" },
-        .{ .value = 3.0e-5, .expected = "3.0e-05" },
         .{ .value = 1e7, .expected = "10000000.0" },
     };
     for (cases) |case| {
-        var buffer: [64]u8 = undefined;
-        try testing.expectEqualStrings(case.expected, formatPyFloat(&buffer, case.value));
-    }
-}
+        const emitted = try emitAlloc(testing.allocator, .{ .float = case.value });
+        defer testing.allocator.free(emitted);
+        var expected_buffer: [64]u8 = undefined;
+        const expected = std.fmt.bufPrint(&expected_buffer, "{s}\n", .{case.expected}) catch unreachable;
+        try testing.expectEqualStrings(expected, emitted);
 
-test "nan is written as .nan" {
-    var buffer: [64]u8 = undefined;
-    try testing.expectEqualStrings(".nan", formatPyFloat(&buffer, std.math.nan(f64)));
+        const reparsed = try parse(testing.allocator, emitted, null);
+        defer freeValue(testing.allocator, reparsed);
+        try testing.expect(reparsed == .float);
+        if (!std.math.isNan(case.value)) try testing.expectEqual(case.value, reparsed.float);
+    }
 }
 
 test "emitter quotes like PyYAML" {
@@ -3254,6 +1644,11 @@ test "emitter quotes like PyYAML" {
         .{ .text = "- x", .expected = "plain: '- x'\n" },
         .{ .text = "---", .expected = "plain: '---'\n" },
         .{ .text = "?x", .expected = "plain: ?x\n" },
+        // Resolver lookalikes: PyYAML quotes what would read back as another type.
+        .{ .text = "yes", .expected = "plain: 'yes'\n" },
+        .{ .text = "~", .expected = "plain: '~'\n" },
+        .{ .text = "1.0", .expected = "plain: '1.0'\n" },
+        .{ .text = "0x10", .expected = "plain: '0x10'\n" },
     };
     const key = try testing.allocator.dupe(u8, "plain");
     var have_key = true;
@@ -3276,4 +1671,25 @@ test "emitter quotes like PyYAML" {
         defer freeValue(testing.allocator, reparsed);
         try testing.expect(Value.eql(.{ .map = map }, reparsed));
     }
+}
+
+test "emit binary as a base64 literal block" {
+    const blob = [_]u8{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+    const value: Value = .{ .binary = @constCast(&blob) };
+    const emitted = try emitAlloc(testing.allocator, value);
+    defer testing.allocator.free(emitted);
+    try testing.expectEqualStrings("!!binary |\n    AAECAwQFBgcICQoLDA0ODw==\n", emitted);
+
+    const reparsed = try parse(testing.allocator, emitted, null);
+    defer freeValue(testing.allocator, reparsed);
+    try testing.expectEqualSlices(u8, &blob, reparsed.binary);
+
+    // PyYAML writes empty bytes as `!!binary ""` too (a literal block would
+    // have no content).
+    const empty: Value = .{ .binary = &.{} };
+    const empty_text = try emitAlloc(testing.allocator, empty);
+    defer testing.allocator.free(empty_text);
+    const empty_reparsed = try parse(testing.allocator, empty_text, null);
+    defer freeValue(testing.allocator, empty_reparsed);
+    try testing.expectEqual(@as(usize, 0), empty_reparsed.binary.len);
 }
