@@ -25,8 +25,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const api = @import("api");
-const ass_tags = @import("ass_tags");
 const fmt = @import("fmt");
+const unicode = @import("util").unicode;
 const Api = api.Api;
 const Event = fmt.ass.Event;
 
@@ -547,9 +547,9 @@ const Parser = struct {
 };
 
 /// Python's `str.isspace()`, which is also what the `regex` module's `\s`
-/// matches.
+/// matches (`g_unichar_type` plus the control code points GLib leaves out).
 fn isSpace(cp: u21) bool {
-    return ass_tags.unicode_tables.contains(&ass_tags.unicode_tables.whitespace, cp);
+    return unicode.isSpace(cp);
 }
 
 /// End position of a `\d+` run (Unicode decimal digits).
@@ -560,21 +560,7 @@ fn digitsEnd(cps: []const u21, start: usize) usize {
 }
 
 fn digitValue(cp: u21) ?u8 {
-    const table = &ass_tags.unicode_tables.decimal_digits;
-    var lo: usize = 0;
-    var hi: usize = table.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        const entry = table[mid];
-        if (cp < entry.first) {
-            hi = mid;
-        } else if (cp > entry.last) {
-            lo = mid + 1;
-        } else {
-            return @intCast(@as(u32, entry.value) + (cp - entry.first));
-        }
-    }
-    return null;
+    return unicode.digitValue(cp);
 }
 
 /// Number of decimal digits at `pos`, at most `max_count`.

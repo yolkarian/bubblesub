@@ -19,8 +19,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const api = @import("api");
-const ass_tags = @import("ass_tags");
 const fmt = @import("fmt");
+const unicode = @import("util").unicode;
 const Api = api.Api;
 const Event = fmt.ass.Event;
 
@@ -406,22 +406,10 @@ fn digitsEnd(text: []const u8, pos: usize) usize {
     return end;
 }
 
+/// `\d` of the `IDX_REGEX` of the original: Unicode decimal digits
+/// (`g_unichar_digit_value`).
 fn digitValue(cp: u21) ?u8 {
-    const table = &ass_tags.unicode_tables.decimal_digits;
-    var lo: usize = 0;
-    var hi: usize = table.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        const entry = table[mid];
-        if (cp < entry.first) {
-            hi = mid;
-        } else if (cp > entry.last) {
-            lo = mid + 1;
-        } else {
-            return @intCast(@as(u32, entry.value) + (cp - entry.first));
-        }
-    }
-    return null;
+    return unicode.digitValue(cp);
 }
 
 /// `int(text)` for a run of Unicode decimal digits.

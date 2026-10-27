@@ -86,7 +86,8 @@ pub fn spellCheckAssLine(
     for (items) |item| switch (item) {
         .text => |text_item| {
             const meta = text_item.meta orelse ass_tags.Meta{ .text = text_item.text };
-            var it = ass_tags.text.iterWords(text_item.text);
+            var it = try ass_tags.text.iterWords(gpa, text_item.text);
+            defer it.deinit(gpa);
             while (it.next()) |word| {
                 if (checker.check(word.text)) continue;
                 try result.append(gpa, .{

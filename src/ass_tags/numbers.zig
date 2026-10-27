@@ -8,10 +8,10 @@
 //! behaviour:
 //!
 //! * `int(text)` (base 10) — optional surrounding whitespace (the set Python
-//!   `int()` strips: everything `str.isspace()` except the ASCII separators
-//!   `0x1C`-`0x1F`), an optional `+`/`-` sign, then one or more decimal digits
-//!   of any Unicode `Nd` category. Single underscores are allowed between two
-//!   digits. Arbitrary magnitude is accepted.
+//!   `int()` strips, see [`unicode.isNumberSpace`]), an optional `+`/`-` sign,
+//!   then one or more decimal digits of any Unicode `Nd` category. Single
+//!   underscores are allowed between two digits. Arbitrary magnitude is
+//!   accepted.
 //! * `int(text, 16)` — the same, but the digits are ASCII `0`-`9`, `a`-`f`,
 //!   `A`-`F` and Unicode `Nd` digits (valued 0-9) with an optional `0x`/`0X`
 //!   prefix (which may be followed by a single underscore).
@@ -24,9 +24,15 @@
 //! Zig errors carry no payload: [`parseInt`], [`parseHex`] and [`parseFloat`]
 //! report the conditions Python raises `ValueError` for as
 //! [`Error.InvalidNumber`].
+//!
+//! The digit values and the whitespace set come from GLib
+//! (`g_unichar_digit_value`, `g_unichar_type`), the same Unicode database the
+//! rest of the port uses; the conversion of the validated text to a `double`
+//! is Zig's correctly rounded [`std.fmt.parseFloat`].
 
 const std = @import("std");
-const unicode_tables = @import("unicode_tables.zig");
+
+const unicode = @import("util").unicode;
 
 pub const Error = error{InvalidNumber};
 
@@ -41,25 +47,12 @@ pub const Int = struct {
 };
 
 fn isNumberSpace(cp: u21) bool {
-    return unicode_tables.contains(&unicode_tables.number_space, cp);
+    return unicode.isNumberSpace(cp);
 }
 
-/// Decimal value of `cp` if it is a Unicode `Nd` digit.
+/// Decimal value of `cp` if it is a Unicode `Nd` digit (`g_unichar_digit_value`).
 pub fn decimalValue(cp: u21) ?u8 {
-    var low: usize = 0;
-    var high: usize = unicode_tables.decimal_digits.len;
-    while (low < high) {
-        const mid = low + (high - low) / 2;
-        const range = unicode_tables.decimal_digits[mid];
-        if (cp < range.first) {
-            high = mid;
-        } else if (cp > range.last) {
-            low = mid + 1;
-        } else {
-            return @intCast(range.value + (cp - range.first));
-        }
-    }
-    return null;
+    return unicode.digitValue(cp);
 }
 
 /// One decoded code point. Invalid UTF-8 decodes as a single byte so that the

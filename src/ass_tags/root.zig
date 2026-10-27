@@ -27,7 +27,6 @@ pub const errors = @import("errors.zig");
 pub const io = @import("io.zig");
 pub const numbers = @import("numbers.zig");
 pub const text = @import("text.zig");
-pub const unicode_tables = @import("unicode_tables.zig");
 
 pub const Meta = ass_struct.Meta;
 pub const Item = ass_struct.Item;

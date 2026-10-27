@@ -1,121 +1,76 @@
 //! Text helpers (port of `sanitize_file_name` and `ucfirst` from
 //! `bubblesub/util.py`).
+//!
+//! `sanitize_file_name` is `re.sub(r"(?u)[^-\w.]", "", …)` in Python: PCRE2
+//! runs the very same pattern here, so the class comes from the library rather
+//! than from a hand-written table. `ucfirst` asks GLib for the uppercase
+//! mapping.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const unicode_table = @import("unicode_table.zig");
 
-/// Replaces every character outside `[-\w.]` (Unicode `\w`), then removes the
-/// slash, colon and space replacements introduced before that.
-fn isWordCodePoint(cp: u21) bool {
-    if (cp == '_') return true; // `\w` includes the underscore
-    // Binary search over the sorted, non-overlapping alphanumeric ranges.
-    var lo: usize = 0;
-    var hi: usize = unicode_table.word_ranges.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        const range = unicode_table.word_ranges[mid];
-        if (cp < range.first) {
-            hi = mid;
-        } else if (cp > range.last) {
-            lo = mid + 1;
-        } else {
-            return true;
-        }
-    }
-    return false;
-}
+const regex = @import("regex.zig");
+
+const c = @import("c_glib");
 
 /// Remove unusable characters from a file name.
 ///
 /// Slashes become underscores, colons become dots and spaces become
-/// underscores; then everything outside `[-\w.]` (`\w` being Python's
-/// Unicode `\w`) is dropped.
+/// underscores; then everything outside `[-\w.]` is dropped, the pattern being
+/// compiled by PCRE2 — `re.sub(r"(?u)[^-\w.]", "", …)` of the original.
+///
+/// Python's `re` `\w` is `str.isalnum()` plus the ASCII underscore, i.e.
+/// `[\p{L}\p{N}_]`. The class is spelled out in the pattern because PCRE2's
+/// `PCRE2_UCP` `\w` is Perlish instead: it also covers `Mn` and every `Pc`
+/// character.
 ///
 /// Python additionally resolves `pathlib.Path` arguments to an absolute path;
 /// callers that pass a path must do the resolution themselves
 /// (`std.Io.Dir.realPathFileAlloc`) because this port takes an opaque byte
 /// slice.
 pub fn sanitizeFileName(gpa: Allocator, file_name: []const u8) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    try out.ensureTotalCapacity(gpa, file_name.len);
+    const replaced = try std.mem.replaceOwned(u8, gpa, file_name, "/", "_");
+    defer gpa.free(replaced);
+    const dotted = try std.mem.replaceOwned(u8, gpa, replaced, ":", ".");
+    defer gpa.free(dotted);
+    const underscored = try std.mem.replaceOwned(u8, gpa, dotted, " ", "_");
+    defer gpa.free(underscored);
 
-    var view = std.unicode.Utf8View.init(file_name) catch {
-        // Python strings are always valid Unicode; an invalid byte sequence
-        // can only come from a non-UTF-8 path, which we map byte-wise.
-        for (file_name) |c| {
-            switch (c) {
-                '/' => try out.append(gpa, '_'),
-                ':' => try out.append(gpa, '.'),
-                ' ' => try out.append(gpa, '_'),
-                '-', '.', '_', '0'...'9', 'A'...'Z', 'a'...'z' => try out.append(gpa, c),
-                else => {},
-            }
-        }
-        return out.toOwnedSlice(gpa);
+    var pattern = regex.Pattern.init("[^-\\p{L}\\p{N}_.]", .{}, null) catch |err| switch (err) {
+        // The pattern above is a constant literal class.
+        error.CompileFailed => unreachable,
+        error.OutOfMemory => return error.OutOfMemory,
     };
-    var it = view.iterator();
-    while (it.nextCodepoint()) |cp| {
-        switch (cp) {
-            '/' => try out.append(gpa, '_'),
-            ':' => try out.append(gpa, '.'),
-            ' ' => try out.append(gpa, '_'),
-            '-' => try out.append(gpa, '-'),
-            else => if (isWordCodePoint(cp) or cp == '.') {
-                var buffer: [4]u8 = undefined;
-                const len = std.unicode.utf8Encode(cp, &buffer) catch unreachable;
-                try out.appendSlice(gpa, buffer[0..len]);
-            },
-        }
-    }
-    return out.toOwnedSlice(gpa);
+    defer pattern.deinit();
+    return pattern.replaceAll(gpa, underscored, "");
 }
 
 /// Return `source` with its first character uppercased.
 ///
-/// Python does `source[0].upper() + source[1:]` on code points, so `"ßa"`
-/// becomes `"SSa"` (the mapping expands); this port produces the same full
-/// uppercase mapping per code point.
+/// Python does `source[0].upper() + source[1:]`, i.e. the *full* uppercase
+/// mapping of the first code point: `"ßa"` becomes `"SSa"`, `"ﬃx"` becomes
+/// `"FFIx"`. `g_utf8_strup` applies that full mapping (and the one-code-point
+/// `g_unichar_toupper` would leave `ß` alone), but it also uppercases the rest
+/// of the string, so only its first character is kept. GLib's mapping is not
+/// locale dependent in practice: `g_utf8_strup` special-cases `i` → `I` rather
+/// than the Turkish dotted `İ`, which is Python's behaviour too.
 pub fn ucfirst(gpa: Allocator, source: []const u8) Allocator.Error![]u8 {
     if (source.len == 0) return gpa.dupe(u8, source);
 
-    var view = std.unicode.Utf8View.init(source) catch return gpa.dupe(u8, source);
-    var it = view.iterator();
-    const first = it.nextCodepoint() orelse return gpa.dupe(u8, source);
-    const rest_start = it.i;
+    const first_len = regex.charLength(source, 0);
+    const zfirst = try gpa.dupeSentinel(u8, source[0..first_len], 0);
+    defer gpa.free(zfirst);
+    const upper = c.g_utf8_strup(zfirst.ptr, @intCast(first_len));
+    if (upper == null) return gpa.dupe(u8, source);
+    defer c.g_free(@ptrCast(upper));
+    const mapped = std.mem.span(upper);
 
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
-    try upperCodePoint(gpa, &out, first);
-    try out.appendSlice(gpa, source[rest_start..]);
+    try out.ensureTotalCapacity(gpa, mapped.len + source.len - first_len);
+    try out.appendSlice(gpa, mapped);
+    try out.appendSlice(gpa, source[first_len..]);
     return out.toOwnedSlice(gpa);
-}
-
-/// Appends the full uppercase mapping of `cp` to `out`.
-fn upperCodePoint(gpa: Allocator, out: *std.ArrayList(u8), cp: u21) Allocator.Error!void {
-    if (cp < 0x80) {
-        try out.append(gpa, std.ascii.toUpper(@intCast(cp)));
-        return;
-    }
-    var lo: usize = 0;
-    var hi: usize = unicode_table.upper_entries.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        const entry = unicode_table.upper_entries[mid];
-        if (cp < entry.cp) {
-            hi = mid;
-        } else if (cp > entry.cp) {
-            lo = mid + 1;
-        } else {
-            const blob = unicode_table.case_blob[entry.offset..][0..entry.len];
-            try out.appendSlice(gpa, blob);
-            return;
-        }
-    }
-    var buffer: [4]u8 = undefined;
-    const len = std.unicode.utf8Encode(cp, &buffer) catch unreachable;
-    try out.appendSlice(gpa, buffer[0..len]);
 }
 
 const testing = std.testing;
@@ -137,6 +92,12 @@ test "sanitizeFileName replaces and strips characters" {
     try expectSanitized("...", "...");
     try expectSanitized("Ünïcödé", "Ünïcödé");
     try expectSanitized("emoji", "emoji😀");
+    // Python's `\w` is `str.isalnum()` plus `_`: `²` (No) and `Ⅻ` (Nl) stay,
+    // combining marks and format characters do not.
+    try expectSanitized("1\u{00b2}2", "1\u{00b2}2");
+    try expectSanitized("a_b", "a\u{0301}_b");
+    try expectSanitized("Ⅻ", "Ⅻ");
+    try expectSanitized("x", "x\u{200c}");
 }
 
 test "ucfirst uppercases only the first code point" {
@@ -145,11 +106,14 @@ test "ucfirst uppercases only the first code point" {
         .{ .input = "abc", .expected = "Abc" },
         .{ .input = "ABC", .expected = "ABC" },
         .{ .input = "éa", .expected = "Éa" },
-        // Python's str.upper() expands the sharp s.
+        // Python's `str.upper()` expands the sharp s.
         .{ .input = "ßa", .expected = "SSa" },
+        .{ .input = "ﬃx", .expected = "FFIx" },
         .{ .input = "1abc", .expected = "1abc" },
         .{ .input = "日本語", .expected = "日本語" },
         .{ .input = "😀x", .expected = "😀x" },
+        // Only the first character is touched, not the rest of the string.
+        .{ .input = "aßc", .expected = "Aßc" },
     };
     for (cases) |case| {
         const actual = try ucfirst(testing.allocator, case.input);

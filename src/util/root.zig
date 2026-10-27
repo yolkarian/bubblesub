@@ -12,6 +12,8 @@ pub const expr = @import("expr.zig");
 pub const ranges = @import("ranges.zig");
 pub const text = @import("text.zig");
 pub const errors = @import("errors.zig");
+pub const regex = @import("regex.zig");
+pub const unicode = @import("unicode.zig");
 
 pub const msToTimes = time.msToTimes;
 pub const Times = time.Times;
@@ -39,4 +41,6 @@ test {
     _ = @import("expr.zig");
     _ = @import("ranges.zig");
     _ = @import("text.zig");
+    _ = @import("regex.zig");
+    _ = @import("unicode.zig");
 }

@@ -11,7 +11,8 @@ const errors = @import("errors.zig");
 const numbers = @import("numbers.zig");
 const io = @import("io.zig");
 const ass_struct = @import("ass_struct.zig");
-const unicode_tables = @import("unicode_tables.zig");
+
+const unicode = @import("util").unicode;
 
 const Error = errors.Error;
 const DrawCmd = ass_struct.DrawCmd;
@@ -23,11 +24,7 @@ const Reader = io.Reader;
 /// this helper is only used where a character exists.
 fn peekIsSpace(reader: *const Reader) bool {
     const cp = reader.peekCp() orelse return false;
-    if (cp < 0x80) return switch (cp) {
-        ' ', '\t', '\n', 0x0B, 0x0C, '\r' => true,
-        else => false,
-    };
-    return unicode_tables.contains(&unicode_tables.whitespace, cp);
+    return unicode.isSpace(cp);
 }
 
 /// `ch in ".-0123456789"`. Python's `"" in "…"` is true, and the call sites

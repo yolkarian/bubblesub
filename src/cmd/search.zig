@@ -22,8 +22,8 @@
 //! and the current widget selection; [`SearchState`] carries the widget
 //! selection and the searched subject text so the helpers never touch Qt.
 //!
-//! Python's `re` module is not available in Zig; `search_regex.zig` provides
-//! the engine ([`search_regex.Regex`]).
+//! The patterns are PCRE2 ones ([`search_regex.Regex`]), and every offset here
+//! is a byte offset into the subject, which is what PCRE2 reports.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -102,39 +102,23 @@ pub fn setSubjectText(mode: SearchMode, event: *fmt.ass.Event, value: []const u8
     }
 }
 
-/// `_create_search_regex(text, case_sensitive, use_regexes)`: when
-/// `use_regexes` is off the text is `re.escape`d first.
+/// `_create_search_regex(text, case_sensitive, use_regexes)`:
+/// `re.compile(text if use_regexes else re.escape(text), flags)`.
+///
+/// `re.escape` is not reproduced: with `use_regexes` off the text becomes the
+/// pattern verbatim through `PCRE2_LITERAL`, which is what escaping would
+/// achieve; with it on, the text is the pattern. `case_sensitive` is the only
+/// flag (`re.I` otherwise).
 pub fn createSearchRegex(
-    gpa: Allocator,
     text: []const u8,
     case_sensitive: bool,
     use_regexes: bool,
-    diag: *search_regex.Diagnostic,
+    diag: ?*search_regex.Diagnostic,
 ) search_regex.Error!search_regex.Regex {
-    const escaped = if (use_regexes) try gpa.dupe(u8, text) else try escape(gpa, text);
-    defer gpa.free(escaped);
-
-    _ = diag;
-    return search_regex.Regex.init(gpa, escaped, case_sensitive);
-}
-
-/// `re.escape`: prefix every character outside `[A-Za-z0-9_]` (ASCII!) with a
-/// backslash. Python 3.7+ escapes only special characters (whitespace and
-/// punctuation), leaving non-ASCII alone.
-pub fn escape(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    for (text) |char| {
-        if (std.ascii.isAlphanumeric(char) or char == '_') {
-            try out.append(gpa, char);
-        } else if (char >= 0x80) {
-            try out.append(gpa, char);
-        } else {
-            try out.append(gpa, '\\');
-            try out.append(gpa, char);
-        }
-    }
-    return out.toOwnedSlice(gpa);
+    return search_regex.Regex.init(text, .{
+        .caseless = !case_sensitive,
+        .literal = !use_regexes,
+    }, diag);
 }
 
 /// The selection of the editor widget showing the subject
@@ -162,11 +146,8 @@ pub fn replaceInText(
     return out.toOwnedSlice(gpa);
 }
 
-/// One match, as byte offsets into the subject text.
-pub const FoundMatch = struct {
-    start: usize,
-    end: usize,
-};
+/// One match, as byte offsets into the subject text (`re.Match.span()`).
+pub const FoundMatch = search_regex.Span;
 
 /// `_narrow_match`: picks the match to select within one event.
 ///
@@ -216,7 +197,7 @@ pub const SearchResult = struct {
 pub fn find(
     a: *api.Api,
     mode: SearchMode,
-    regex: *const search_regex.Regex,
+    regex: *search_regex.Regex,
     reverse: bool,
     selection: WidgetSelection,
     gpa: Allocator,
@@ -231,8 +212,6 @@ pub fn find(
         null;
 
     const arena = gpa;
-    const saves = try arena.alloc(isize, 2 * (@as(usize, regex.group_count) + 1));
-    defer arena.free(saves);
 
     var step: usize = 0;
     while (step < num_lines) : (step += 1) {
@@ -251,25 +230,12 @@ pub fn find(
         const subject = try subjectText(arena, mode, event);
         defer arena.free(subject);
 
-        var map = try search_regex.CodepointMap.init(arena, subject);
-        defer map.deinit();
-
-        const spans = try regex.findAll(arena, map.cps);
-        defer arena.free(spans);
-        if (spans.len == 0) continue;
-
-        // `narrowMatch` works on byte offsets; convert the code point spans.
-        const byte_matches = try arena.alloc(FoundMatch, spans.len);
-        defer arena.free(byte_matches);
-        for (spans, 0..) |span, i| {
-            byte_matches[i] = .{
-                .start = map.byteOffset(span.start),
-                .end = map.byteOffset(span.end),
-            };
-        }
+        const matches = try regex.findAll(arena, subject);
+        defer arena.free(matches);
+        if (matches.len == 0) continue;
 
         const chosen = narrowMatch(
-            byte_matches,
+            matches,
             selected_idx != null and selected_idx.? == idx,
             selection,
             reverse,
@@ -285,7 +251,7 @@ pub fn find(
 pub fn replaceAll(
     a: *api.Api,
     mode: SearchMode,
-    regex: *const search_regex.Regex,
+    regex: *search_regex.Regex,
     new_text: []const u8,
     gpa: Allocator,
 ) !usize {
@@ -296,18 +262,14 @@ pub fn replaceAll(
         const subject = try subjectText(gpa, mode, event);
         defer gpa.free(subject);
 
-        var map = try search_regex.CodepointMap.init(gpa, subject);
-        defer map.deinit();
+        const hits = regex.countMatches(subject);
+        if (hits == 0) continue;
 
         var diag: search_regex.Diagnostic = .{};
-        const replaced_cps = try regex.sub(gpa, map.cps, new_text, &diag);
-        defer gpa.free(replaced_cps);
-
-        const replaced = try codePointsToUtf8(gpa, replaced_cps);
+        const replaced = try regex.sub(gpa, subject, new_text, &diag);
         defer gpa.free(replaced);
 
         if (!std.mem.eql(u8, subject, replaced)) {
-            const hits = try regex.countMatches(gpa, map.cps);
             try setSubjectText(mode, event, replaced);
             replaced_count += hits;
         }
@@ -322,32 +284,16 @@ pub fn replaceAll(
 pub fn count(
     a: *api.Api,
     mode: SearchMode,
-    regex: *const search_regex.Regex,
+    regex: *search_regex.Regex,
     gpa: Allocator,
 ) !usize {
     var total: usize = 0;
     for (a.subs.events().slice()) |event| {
         const subject = try subjectText(gpa, mode, event);
         defer gpa.free(subject);
-        var map = try search_regex.CodepointMap.init(gpa, subject);
-        defer map.deinit();
-        total += try regex.countMatches(gpa, map.cps);
+        total += regex.countMatches(subject);
     }
     return total;
-}
-
-/// Code points back to UTF-8; the result is owned by `gpa`.
-pub fn codePointsToUtf8(gpa: Allocator, cps: []const u21) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    for (cps) |cp| {
-        var buffer: [4]u8 = undefined;
-        const encoded = std.unicode.utf8Encode(cp, &buffer) catch blk: {
-            break :blk std.unicode.utf8Encode('?', &buffer) catch unreachable;
-        };
-        try out.appendSlice(gpa, buffer[0..encoded]);
-    }
-    return out.toOwnedSlice(gpa);
 }
 
 /// The search options (`self._opt`, i.e. `cfg.opt["search"]`).
@@ -474,18 +420,30 @@ pub const commands = [_]*const api.Command{ &search, &search_and_replace, &searc
 const testing = std.testing;
 const cmd_test_util = @import("common/test_util.zig");
 
+/// `_create_search_regex` for the tests: the pattern with `re.I` off.
 fn compileForTest(pattern: []const u8) !search_regex.Regex {
-    return search_regex.Regex.init(testing.allocator, pattern, true);
+    return search_regex.Regex.init(pattern, .{}, null);
 }
 
-test "escape matches re.escape" {
-    const escaped = try escape(testing.allocator, "hello world 1.5 (x)");
-    defer testing.allocator.free(escaped);
-    try testing.expectEqualStrings("hello\\ world\\ 1\\.5\\ \\(x\\)", escaped);
+test "a text search is a literal pattern" {
+    // `re.escape` is `PCRE2_LITERAL`: no backslash, dot or bracket of the
+    // typed text is special, and the case flag still applies.
+    var literal = try createSearchRegex("a.b (x) \\d", false, false, null);
+    defer literal.deinit();
+    const spans = try literal.findAll(testing.allocator, "xxA.B (X) \\d yy");
+    defer testing.allocator.free(spans);
+    try testing.expectEqual(@as(usize, 1), spans.len);
+    try testing.expectEqual(@as(usize, 2), spans[0].start);
+    try testing.expectEqual(@as(usize, 12), spans[0].end);
 
-    const unicode = try escape(testing.allocator, "zażółć");
-    defer testing.allocator.free(unicode);
-    try testing.expectEqualStrings("zażółć", unicode);
+    // As a regex the same text also matches `axb`.
+    var regex = try createSearchRegex("a.b", true, true, null);
+    defer regex.deinit();
+    const regex_spans = try regex.findAll(testing.allocator, "axb a.b");
+    defer testing.allocator.free(regex_spans);
+    try testing.expectEqual(@as(usize, 2), regex_spans.len);
+    try testing.expectEqual(@as(usize, 0), regex_spans[0].start);
+    try testing.expectEqual(@as(usize, 4), regex_spans[1].start);
 }
 
 test "narrow match prefers the next match after the selection" {

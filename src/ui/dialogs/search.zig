@@ -52,11 +52,11 @@ pub fn repeat(app: *App, reverse: bool) anyerror!bool {
     const text = opts.lastText() orelse return false;
 
     var diag: search_regex.Diagnostic = .{};
-    var regex = search_cmd.createSearchRegex(gpa, text, opts.case_sensitive, opts.use_regexes, &diag) catch |err| switch (err) {
+    var regex = search_cmd.createSearchRegex(text, opts.case_sensitive, opts.use_regexes, &diag) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // Python's `re.error` propagates out of the command; report it.
         error.BadPattern => {
-            app.api.log.err("invalid search pattern: {s}", .{diag.text});
+            app.api.log.err("invalid search pattern: {s} at {d}", .{ diag.text, diag.offset });
             return false;
         },
     };
@@ -419,7 +419,6 @@ fn updateReplacementEnabled(state: *DialogState) void {
 fn compileSearch(state: *DialogState) ?search_regex.Regex {
     var diag: search_regex.Diagnostic = .{};
     const regex = search_cmd.createSearchRegex(
-        state.app.gpa,
         searchText(state),
         c.gtk_check_button_get_active(@ptrCast(state.case_checkbox)) != 0,
         c.gtk_check_button_get_active(@ptrCast(state.regex_checkbox)) != 0,
@@ -427,7 +426,7 @@ fn compileSearch(state: *DialogState) ?search_regex.Regex {
     ) catch |err| switch (err) {
         error.OutOfMemory => return null,
         error.BadPattern => {
-            state.app.api.log.err("invalid search pattern: {s}", .{diag.text});
+            state.app.api.log.err("invalid search pattern: {s} at {d}", .{ diag.text, diag.offset });
             return null;
         },
     };
