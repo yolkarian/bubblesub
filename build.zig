@@ -40,13 +40,13 @@ const Mod = struct {
 
 const mods = [_]Mod{
     .{ .name = "util", .root = "src/util/root.zig", .deps = &.{ "c_glib", "c_pcre2" } },
-    .{ .name = "ass_tags", .root = "src/ass_tags/root.zig", .deps = &.{ "util", "c_glib", "c_pcre2" } },
+    .{ .name = "ass_tags", .root = "src/ass_tags/root.zig", .deps = &.{"util"} },
     .{ .name = "fmt", .root = "src/fmt/root.zig", .deps = &.{ "util", "c_sndfile" } },
     .{ .name = "cfg", .root = "src/cfg/root.zig", .deps = &.{ "util", "c_yaml" } },
     .{ .name = "media", .root = "src/media/root.zig", .deps = &.{ "util", "fmt", "c_ffms", "c_ass", "c_fftw", "c_png", "c_swscale", "c_pixman" } },
     .{ .name = "spell", .root = "src/spell/root.zig", .deps = &.{ "util", "ass_tags", "c_enchant" } },
     .{ .name = "api", .root = "src/api/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "c_pixman" } },
-    .{ .name = "cmd", .root = "src/cmd/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "c_glib", "c_pcre2" } },
+    .{ .name = "cmd", .root = "src/cmd/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api" } },
     .{ .name = "plugin", .root = "src/plugin/root.zig", .deps = &.{ "util", "fmt", "cfg", "api", "cmd" }, .test_step = false },
     .{ .name = "ui", .root = "src/ui/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "cmd", "plugin", "c_gtk", "c_mpv", "c_msgpack" } },
 };
