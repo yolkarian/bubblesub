@@ -46,13 +46,14 @@
     - [`libass`](https://github.com/libass/libass)
     - `enchant-2` (spell checking)
     - `libepoxy` (OpenGL dispatch for the video preview)
+    - an SVG loader for GdkPixbuf (`librsvg`) for the symbolic icons
 
   On Debian/Ubuntu, install Zig from [ziglang.org](https://ziglang.org/download/)
   and the libraries with:
 
   ```
   sudo apt-get install libgtk-4-dev libmpv-dev libffms2-dev libass-dev \
-      libenchant-2-dev libepoxy-dev
+      libenchant-2-dev libepoxy-dev librsvg2-common
   ```
 
 - Clone the repository: `git clone https://github.com/bubblesub/bubblesub`

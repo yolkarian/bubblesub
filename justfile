@@ -11,7 +11,7 @@ zig-build:
     docker run --rm -v $(pwd):/bubblesub -w /bubblesub bubblesub-dev zig build -Doptimize=ReleaseSafe
 
 zig-test:
-    docker run --rm -v $(pwd):/bubblesub -w /bubblesub bubblesub-dev zig build test
+    docker run --rm -v $(pwd):/bubblesub -w /bubblesub bubblesub-dev zig build test --test-timeout 300s
 
 build:
     docker build . --target base -t bubblesub-dev -f docker/Dockerfile

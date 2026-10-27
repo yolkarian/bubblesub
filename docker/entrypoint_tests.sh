@@ -20,7 +20,7 @@ export LIBGL_ALWAYS_SOFTWARE=1
 cd /bubblesub
 
 echo "== zig build test =="
-zig build -j"${ZIG_JOBS:-4}" test
+zig build -j"${ZIG_JOBS:-4}" test --test-timeout 300s
 
 echo "== smoke run =="
 sh docker/smoke_test.sh

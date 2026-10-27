@@ -17,7 +17,7 @@ ENV SYSTEM_PACKAGES="\
     ca-certificates curl xz-utils git pkg-config"
 ENV BUBBLESUB_PACKAGES="\
     libgtk-4-dev libmpv-dev libffms2-dev libenchant-2-dev libass-dev \
-    libepoxy-dev hunspell-en-us fonts-dejavu-core fonts-noto-cjk"
+    libepoxy-dev librsvg2-common hunspell-en-us fonts-dejavu-core fonts-noto-cjk"
 ENV TEST_PACKAGES="\
     xvfb xauth xdotool x11-utils imagemagick ffmpeg \
     libgl1-mesa-dri libegl-mesa0 libglx-mesa0"
@@ -60,8 +60,10 @@ COPY docs docs
 COPY docker docker
 
 # Cache the whole compile here: both the `tests` and the `bubblesub` stage
-# reuse these artifacts instead of rebuilding from scratch.
-RUN zig build -j"$ZIG_JOBS" test && zig build -j"$ZIG_JOBS" -Doptimize=ReleaseSafe
+# reuse these artifacts instead of rebuilding from scratch. A hanging test
+# fails the build instead of blocking it forever.
+RUN zig build -j"$ZIG_JOBS" test --test-timeout 300s && \
+    zig build -j"$ZIG_JOBS" -Doptimize=ReleaseSafe
 
 # Development environment: interactive shell in /bubblesub with the sources.
 FROM base AS base-dev
