@@ -62,6 +62,12 @@ pub const LogApi = struct {
     main_thread: std.Thread.Id,
     /// Serializes the echo across threads.
     print_mutex: Io.Mutex = .init,
+    /// Off-thread lines handed to the dispatcher and not delivered yet
+    /// (`guarded` by `pending_mutex`). Freed in [`deinit`]: at quit the main
+    /// loop stops before the queued tasks run, and nothing else owns their
+    /// copies.
+    pending: std.ArrayListUnmanaged([]u8) = .empty,
+    pending_mutex: Io.Mutex = .init,
 
     pub fn init(self: *LogApi, gpa: Allocator, io: Io, config: *cfg.Config, dispatcher: util.Dispatcher) void {
         self.* = .{
@@ -74,8 +80,40 @@ pub const LogApi = struct {
     }
 
     pub fn deinit(self: *LogApi) void {
+        self.discardPending();
+        self.pending.deinit(self.gpa);
         self.logged.deinit(self.gpa);
         self.* = undefined;
+    }
+
+    /// Frees the off-thread lines that never reached the main thread (the
+    /// program is shutting down; the dispatcher's tasks will not run).
+    fn discardPending(self: *LogApi) void {
+        self.pending_mutex.lockUncancelable(self.io);
+        defer self.pending_mutex.unlock(self.io);
+        for (self.pending.items) |text| self.gpa.free(text);
+        self.pending.clearRetainingCapacity();
+    }
+
+    /// Records `text` as queued for the main thread; `false` when there is no
+    /// room (the caller then frees it).
+    fn trackPending(self: *LogApi, text: []u8) bool {
+        self.pending_mutex.lockUncancelable(self.io);
+        defer self.pending_mutex.unlock(self.io);
+        self.pending.append(self.gpa, text) catch return false;
+        return true;
+    }
+
+    /// Drops `text` from the queued lines (it is about to be emitted).
+    fn untrackPending(self: *LogApi, text: []const u8) void {
+        self.pending_mutex.lockUncancelable(self.io);
+        defer self.pending_mutex.unlock(self.io);
+        for (self.pending.items, 0..) |candidate, i| {
+            if (candidate.ptr == text.ptr) {
+                _ = self.pending.swapRemove(i);
+                return;
+            }
+        }
     }
 
     pub fn debug(self: *LogApi, comptime fmt: []const u8, args: anytype) void {
@@ -124,7 +162,12 @@ pub const LogApi = struct {
                 self.logged.emit(.{ .level = level, .text = line });
             } else {
                 const owned = self.gpa.dupe(u8, line) catch continue;
+                if (!self.trackPending(owned)) {
+                    self.gpa.free(owned);
+                    continue;
+                }
                 self.dispatcher.call(self.gpa, LogApi.emitOwned, .{ self, level, owned }) catch {
+                    self.untrackPending(owned);
                     self.gpa.free(owned);
                 };
             }
@@ -147,6 +190,7 @@ pub const LogApi = struct {
     /// Signal sink for lines logged from other threads; runs on the main
     /// thread through the dispatcher and frees the copied line.
     fn emitOwned(self: *LogApi, level: LogLevel, text: []u8) void {
+        self.untrackPending(text);
         defer self.gpa.free(text);
         self.logged.emit(.{ .level = level, .text = text });
     }
@@ -159,7 +203,10 @@ pub const LogApi = struct {
 
         var buffer: [4096]u8 = undefined;
         // stderr, not stdout: see the module doc comment (build protocol).
-        var file_writer = Io.File.stderr().writer(self.io, &buffer);
+        // Streaming mode: a positional writer starts at offset 0 on every
+        // call, so with stderr redirected to a file each line would
+        // overwrite the previous ones.
+        var file_writer = Io.File.stderr().writerStreaming(self.io, &buffer);
         const w = &file_writer.interface;
         writeTimestamp(w, Io.Timestamp.now(self.io, .real)) catch {};
         w.print(" [{c}] {s}\n", .{ level.initial(), line }) catch {};
@@ -309,6 +356,38 @@ test "logging from another thread is marshalled through the dispatcher" {
     try testing.expectEqual(@as(usize, 1), collector.entries.items.len);
     try testing.expectEqualStrings("off-thread", collector.entries.items[0].text);
     try testing.expectEqual(LogLevel.warning, collector.entries.items[0].level);
+}
+
+test "queued off-thread lines are freed when the API is destroyed" {
+    var config = try testConfig();
+    defer config.deinit();
+    var queue: QueueDispatcher = .init(testing.allocator, testing.io);
+    defer queue.deinit();
+
+    var log_api: LogApi = undefined;
+    log_api.init(testing.allocator, testing.io, &config, queue.dispatcher());
+
+    var collector: Collector = .{};
+    defer collector.deinit();
+    try log_api.logged.connect(testing.allocator, &collector, Collector.onEntry);
+
+    // Lines a worker thread queued for the main loop, exactly as `log` records
+    // them; at quit the loop stops before the dispatcher runs them, and the
+    // copies have no other owner. `deinit` must free them (the testing
+    // allocator reports a leak if it does not).
+    const first = try testing.allocator.dupe(u8, "queued at quit");
+    try testing.expect(log_api.trackPending(first));
+    const second = try testing.allocator.dupe(u8, "also queued");
+    try testing.expect(log_api.trackPending(second));
+    // A delivered line is untracked, so it is not freed twice.
+    const delivered = try testing.allocator.dupe(u8, "delivered");
+    try testing.expect(log_api.trackPending(delivered));
+    log_api.emitOwned(.info, delivered);
+
+    try testing.expectEqual(@as(usize, 2), log_api.pending.items.len);
+    try testing.expectEqual(@as(usize, 1), collector.entries.items.len);
+
+    log_api.deinit();
 }
 
 test "timestamp formatting looks like datetime.now()" {
