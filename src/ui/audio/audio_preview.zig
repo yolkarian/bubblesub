@@ -174,7 +174,9 @@ pub const SpectrumWorker = struct {
     cache: *SpectrumCache,
     notifier: *Notifier,
 
-    workspace: spectrogram.Workspace = spectrogram.Workspace.init(),
+    /// FFTW plan for the spectrogram columns, planned on first use (the
+    /// `pyfftw.FFTW` object the Python worker built in its constructor).
+    workspace: ?spectrogram.Workspace = null,
     /// Native-format sample buffer for one FFT window.
     raw: []u8 = &.{},
     mono: []f32 = &.{},
@@ -203,13 +205,16 @@ pub const SpectrumWorker = struct {
         self.* = undefined;
     }
 
-    /// Frees the scratch sample buffers without touching the queue (tests
-    /// that never started the thread still have to release them).
+    /// Frees the scratch sample buffers and the FFT plan without touching the
+    /// queue (tests that never started the thread still have to release
+    /// them).
     pub fn freeBuffers(self: *SpectrumWorker) void {
         if (self.raw.len > 0) self.gpa.free(self.raw);
         if (self.mono.len > 0) self.gpa.free(self.mono);
         self.raw = &.{};
         self.mono = &.{};
+        if (self.workspace) |*workspace| workspace.deinit();
+        self.workspace = null;
     }
 
     pub fn schedule(self: *SpectrumWorker, blocks: []const i64) void {
@@ -286,12 +291,24 @@ pub const SpectrumWorker = struct {
         );
         // Python reuses its input buffer, so a short block keeps the tail of
         // the previous one (`zero_pad = false`).
+        const workspace = try self.ensureWorkspace();
         return try spectrogram.columnWithStaleTail(
-            &self.workspace,
+            workspace,
             self.mono[0..frames],
             self.api.playback.getVolume(),
             false,
         );
+    }
+
+    /// The FFTW plan, created with `FFTW_MEASURE` the first time a column is
+    /// requested (the Python worker planned in its constructor; planning is
+    /// slow and its result only depends on the window length, so once is
+    /// enough either way).
+    fn ensureWorkspace(self: *SpectrumWorker) !*spectrogram.Workspace {
+        if (self.workspace == null) {
+            self.workspace = try spectrogram.Workspace.init();
+        }
+        return &self.workspace.?;
     }
 
     fn ensureBuffers(self: *SpectrumWorker, channels: u32, format: media.SampleFormat) !void {

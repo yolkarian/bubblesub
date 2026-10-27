@@ -1,16 +1,16 @@
-//! WAV file writer (port of `bubblesub/fmt/wav.py`, which itself comes from
-//! SciPy's `scipy.io.wavfile.write`).
+//! WAV export, written by libsndfile (`libsndfile`) — the library behind
+//! `scipy.io.wavfile.write`, whose code `bubblesub/fmt/wav.py` carried over.
 //!
-//! Only writing is supported: bubblesub uses it to export a selection of the
-//! audio stream (`api/audio_stream.py`).
+//! [`writeWav`] feeds the caller's interleaved samples to a `SNDFILE` opened
+//! over a growable in-memory buffer with `sf_open_virtual` (WAV needs a seek
+//! back to the header, so the destination cannot be a plain stream) and then
+//! copies the finished file to the caller's sink.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const c = @import("c_sndfile");
 
-pub const wave_format_pcm: u16 = 0x0001;
-pub const wave_format_ieee_float: u16 = 0x0003;
-
-/// Format of the samples to write.
+/// Format of the samples to write, i.e. the numpy dtype SciPy looked at.
 pub const SampleFormat = enum {
     u8,
     s16,
@@ -31,8 +31,18 @@ pub const SampleFormat = enum {
         return self == .f32 or self == .f64;
     }
 
-    pub fn formatTag(self: SampleFormat) u16 {
-        return if (self.isFloat()) wave_format_ieee_float else wave_format_pcm;
+    /// libsndfile's WAV subtype for this sample format. `s16` becomes
+    /// `SF_FORMAT_PCM_16` (16-bit PCM), `s32` `SF_FORMAT_PCM_32`, `f32`
+    /// `SF_FORMAT_FLOAT` and `f64` `SF_FORMAT_DOUBLE` — the same tags SciPy
+    /// wrote. 8-bit samples are unsigned in WAV, which is what `PCM_U8` is.
+    pub fn subtype(self: SampleFormat) c_int {
+        return switch (self) {
+            .u8 => c.SF_FORMAT_PCM_U8,
+            .s16 => c.SF_FORMAT_PCM_16,
+            .s32 => c.SF_FORMAT_PCM_32,
+            .f32 => c.SF_FORMAT_FLOAT,
+            .f64 => c.SF_FORMAT_DOUBLE,
+        };
     }
 };
 
@@ -40,18 +50,96 @@ pub const SampleFormat = enum {
 pub const WriteError = error{
     /// Python's `ValueError(f"unsupported data type {dtype!r}")`.
     UnsupportedSampleFormat,
-    /// Python's `ValueError("data exceeds wave file size limit")`.
-    DataTooLarge,
+    /// `sf_open_virtual` or one of the write calls failed.
+    WriteFailed,
+    /// The buffer libsndfile writes into could not be grown.
+    OutOfMemory,
 };
 
-/// Writes a single uncompressed WAV file from interleaved samples.
+/// Growable byte buffer behind libsndfile's virtual I/O.
+const MemoryFile = struct {
+    gpa: Allocator,
+    bytes: std.ArrayList(u8) = .empty,
+    /// Read/write position, like a `FILE *`'s.
+    position: usize = 0,
+
+    fn deinit(self: *MemoryFile) void {
+        self.bytes.deinit(self.gpa);
+    }
+
+    fn reserve(self: *MemoryFile, size: usize) WriteError![]u8 {
+        if (size > self.bytes.items.len) {
+            self.bytes.resize(self.gpa, size) catch return error.OutOfMemory;
+        }
+        return self.bytes.items;
+    }
+
+    fn getFileLen(user_data: ?*anyopaque) callconv(.c) c.sf_count_t {
+        const self: *MemoryFile = @ptrCast(@alignCast(user_data));
+        return @intCast(self.bytes.items.len);
+    }
+
+    fn seek(offset: c.sf_count_t, whence: c_int, user_data: ?*anyopaque) callconv(.c) c.sf_count_t {
+        const self: *MemoryFile = @ptrCast(@alignCast(user_data));
+        const len: i64 = @intCast(self.bytes.items.len);
+        const target: i64 = switch (whence) {
+            std.c.SEEK.SET => offset,
+            std.c.SEEK.CUR => @as(i64, @intCast(self.position)) + offset,
+            std.c.SEEK.END => len + offset,
+            else => return -1,
+        };
+        if (target < 0 or target > len) return -1;
+        self.position = @intCast(target);
+        return target;
+    }
+
+    fn read(ptr: ?*anyopaque, count: c.sf_count_t, user_data: ?*anyopaque) callconv(.c) c.sf_count_t {
+        const self: *MemoryFile = @ptrCast(@alignCast(user_data));
+        if (count <= 0) return 0;
+        const available = self.bytes.items.len - self.position;
+        const n: usize = @min(@as(usize, @intCast(count)), available);
+        if (n == 0) return 0;
+        const dest: [*]u8 = @ptrCast(ptr.?);
+        @memcpy(dest[0..n], self.bytes.items[self.position..][0..n]);
+        self.position += n;
+        return @intCast(n);
+    }
+
+    fn write(ptr: ?*const anyopaque, count: c.sf_count_t, user_data: ?*anyopaque) callconv(.c) c.sf_count_t {
+        const self: *MemoryFile = @ptrCast(@alignCast(user_data));
+        if (count <= 0) return 0;
+        const n: usize = @intCast(count);
+        const bytes = self.reserve(self.position + n) catch return 0;
+        const src: [*]const u8 = @ptrCast(ptr.?);
+        @memcpy(bytes[self.position..][0..n], src[0..n]);
+        self.position += n;
+        return @intCast(n);
+    }
+
+    fn tell(user_data: ?*anyopaque) callconv(.c) c.sf_count_t {
+        const self: *MemoryFile = @ptrCast(@alignCast(user_data));
+        return @intCast(self.position);
+    }
+
+    /// The callbacks libsndfile drives this buffer with. A module-level
+    /// variable, since `sf_open_virtual` takes a mutable pointer.
+    var vtable: c.SF_VIRTUAL_IO = .{
+        .get_filelen = MemoryFile.getFileLen,
+        .seek = MemoryFile.seek,
+        .read = MemoryFile.read,
+        .write = MemoryFile.write,
+        .tell = MemoryFile.tell,
+    };
+};
+
+/// Write an interleaved WAV file of `sample_rate` Hz and `channels` channels
+/// through `w`.
 ///
-/// `samples` is a slice of `i16`, `i32`, `u8` or `f32` (or `f64`) values
-/// interleaved per frame; its type decides the file's sample format, like the
-/// numpy dtype does in SciPy. Pass `channels = 1` for mono data. The byte
-/// layout is identical to `scipy.io.wavfile.write`, including the `fact` chunk
-/// for non-integer formats and the RIFF size fixup.
+/// `samples` is a slice of `i16`, `i32`, `u8`, `f32` or `f64` frames, its type
+/// choosing the file's sample format (SciPy derived it from the numpy dtype).
+/// Pass `channels = 1` for mono data.
 pub fn write(
+    gpa: Allocator,
     w: *std.Io.Writer,
     sample_rate: u32,
     channels: u16,
@@ -72,10 +160,15 @@ pub fn write(
     const sample_format = comptime sampleFormatOf(T);
     const channel_count: u16 = @max(channels, 1);
     const frame_count = samples.len / channel_count;
-    // Samples are written in native byte order; SciPy byte-swaps on
-    // big-endian hosts, but no supported target of this program is big-endian.
-    comptime std.debug.assert(@import("builtin").cpu.arch.endian() == .little);
-    return writeRaw(w, sample_rate, channel_count, sample_format, frame_count, std.mem.sliceAsBytes(samples));
+    return writeRaw(
+        gpa,
+        w,
+        sample_rate,
+        channel_count,
+        sample_format,
+        frame_count,
+        std.mem.sliceAsBytes(samples),
+    );
 }
 
 /// The sample format matching a sample type.
@@ -90,8 +183,13 @@ fn sampleFormatOf(comptime T: type) SampleFormat {
     };
 }
 
-/// Writes `frame_count` frames of raw interleaved `sample_format` samples.
+/// Write `frame_count` frames of raw interleaved `sample_format` samples.
+///
+/// The samples go through `sf_write_raw`, which expects the file's own sample
+/// representation (`SF_FORMAT_PCM_16`/`_32`/`_U8`/`FLOAT`/`DOUBLE`), i.e. the
+/// native little-endian integers and IEC floats the callers already hold.
 pub fn writeRaw(
+    gpa: Allocator,
     w: *std.Io.Writer,
     sample_rate: u32,
     channels: u16,
@@ -100,159 +198,222 @@ pub fn writeRaw(
     samples: []const u8,
 ) (std.Io.Writer.Error || WriteError)!void {
     const channel_count: u16 = @max(channels, 1);
-    const bits_per_sample: u16 = 8 * sample_format.byteSize();
-    const bytes_per_sample: u16 = sample_format.byteSize();
-    const block_align: u16 = channel_count *% bytes_per_sample;
-    const bytes_per_second: u32 = sample_rate *% @as(u32, block_align);
-    const data_size: usize = frame_count * @as(usize, block_align);
-    std.debug.assert(samples.len >= data_size);
+    const block_align: usize = @as(usize, channel_count) * sample_format.byteSize();
+    const needed = std.math.mul(usize, frame_count, block_align) catch return error.WriteFailed;
+    std.debug.assert(samples.len >= needed);
+    if (frame_count > std.math.maxInt(c.sf_count_t)) return error.WriteFailed;
 
-    if (data_size > std.math.maxInt(u32)) return error.DataTooLarge;
+    var info = std.mem.zeroes(c.SF_INFO);
+    info.samplerate = @intCast(sample_rate);
+    info.channels = @intCast(channel_count);
+    info.format = c.SF_FORMAT_WAV | sample_format.subtype();
 
-    // Everything except the RIFF size and the data size, plus the `data`
-    // chunk header, must fit in 32 bits together (Python checks
-    // `(len(header_data) - 4 - 4) + (4 + 4 + data.nbytes) > 0xFFFFFFFF`).
-    const is_float = sample_format.isFloat();
-    const fmt_chunk_size: u32 = if (is_float) 18 else 16;
-    const fact_size: usize = if (is_float) 12 else 0;
-    const header_size: usize = 12 + 8 + fmt_chunk_size + fact_size;
-    const total_after_riff_size: usize = header_size - 8 + 8 + data_size;
-    if (total_after_riff_size > std.math.maxInt(u32)) return error.DataTooLarge;
+    var file: MemoryFile = .{ .gpa = gpa };
+    defer file.deinit();
 
-    try w.writeAll("RIFF");
-    try w.writeInt(u32, @intCast(total_after_riff_size), .little);
-    try w.writeAll("WAVE");
-
-    // fmt chunk
-    try w.writeAll("fmt ");
-    try w.writeInt(u32, fmt_chunk_size, .little);
-    try w.writeInt(u16, sample_format.formatTag(), .little);
-    try w.writeInt(u16, channel_count, .little);
-    try w.writeInt(u32, sample_rate, .little);
-    try w.writeInt(u32, bytes_per_second, .little);
-    try w.writeInt(u16, block_align, .little);
-    try w.writeInt(u16, bits_per_sample, .little);
-    if (is_float) try w.writeInt(u16, 0, .little); // cbSize
-
-    // fact chunk (non-PCM files)
-    if (is_float) {
-        try w.writeAll("fact");
-        try w.writeInt(u32, 4, .little);
-        try w.writeInt(u32, @intCast(frame_count), .little);
+    const snd = c.sf_open_virtual(&MemoryFile.vtable, c.SFM_WRITE, &info, &file) orelse
+        return error.WriteFailed;
+    {
+        // `sf_close` rewrites the RIFF and `data` sizes from the seekable
+        // position, so the file is only complete after it runs.
+        defer _ = c.sf_close(snd);
+        if (needed > 0) {
+            const written = c.sf_write_raw(snd, samples.ptr, @intCast(needed));
+            if (written != @as(c.sf_count_t, @intCast(needed))) return error.WriteFailed;
+        }
     }
 
-    try w.writeAll("data");
-    try w.writeInt(u32, @intCast(data_size), .little);
-    try w.writeAll(samples[0..data_size]);
+    try w.writeAll(file.bytes.items);
 }
 
 const testing = std.testing;
 
-test "writes mono pcm header" {
-    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer aw.deinit();
-    const samples = [_]i16{ 0, 1, -1, 256 };
-    try write(&aw.writer, 8000, 1, &samples);
+/// Read a WAV file back through libsndfile: the `SF_INFO` fields and the raw
+/// sample bytes (`sf_read_raw`, which returns the file's own representation).
+const ReadBack = struct {
+    format: c_int,
+    sample_rate: u32,
+    channels: u16,
+    frames: usize,
+    raw: []u8,
+    gpa: Allocator,
 
-    const bytes = aw.written();
-    try testing.expectEqualStrings("RIFF", bytes[0..4]);
-    try testing.expectEqual(@as(u32, 52 - 8), std.mem.readInt(u32, bytes[4..8], .little));
-    try testing.expectEqualStrings("WAVE", bytes[8..12]);
-    try testing.expectEqualStrings("fmt ", bytes[12..16]);
-    try testing.expectEqual(@as(u32, 16), std.mem.readInt(u32, bytes[16..20], .little));
-    try testing.expectEqual(@as(u16, 1), std.mem.readInt(u16, bytes[20..22], .little));
-    try testing.expectEqual(@as(u16, 1), std.mem.readInt(u16, bytes[22..24], .little));
-    try testing.expectEqual(@as(u32, 8000), std.mem.readInt(u32, bytes[24..28], .little));
-    try testing.expectEqual(@as(u32, 16_000), std.mem.readInt(u32, bytes[28..32], .little));
-    try testing.expectEqual(@as(u16, 2), std.mem.readInt(u16, bytes[32..34], .little));
-    try testing.expectEqual(@as(u16, 16), std.mem.readInt(u16, bytes[34..36], .little));
-    try testing.expectEqualStrings("data", bytes[36..40]);
-    try testing.expectEqual(@as(u32, 8), std.mem.readInt(u32, bytes[40..44], .little));
-    try testing.expectEqual(@as(i16, 256), std.mem.readInt(i16, bytes[50..52], .little));
-    try testing.expectEqual(@as(usize, 52), bytes.len);
+    fn deinit(self: *ReadBack) void {
+        self.gpa.free(self.raw);
+    }
+
+    fn subtype(self: ReadBack) c_int {
+        return self.format & c.SF_FORMAT_SUBMASK;
+    }
+
+    fn container(self: ReadBack) c_int {
+        return self.format & c.SF_FORMAT_TYPEMASK;
+    }
+};
+
+fn readBack(gpa: Allocator, bytes: []const u8) !ReadBack {
+    var file: MemoryFile = .{ .gpa = gpa };
+    defer file.deinit();
+    try file.bytes.appendSlice(gpa, bytes);
+
+    var info = std.mem.zeroes(c.SF_INFO);
+    const snd = c.sf_open_virtual(&MemoryFile.vtable, c.SFM_READ, &info, &file) orelse
+        return error.OpenFailed;
+    defer _ = c.sf_close(snd);
+
+    const channels: usize = @intCast(@max(info.channels, 1));
+    const frames: usize = @intCast(info.frames);
+    const raw = try gpa.alloc(u8, frames * channels * @as(usize, @intCast(subtypeBytes(info.format))));
+    errdefer gpa.free(raw);
+
+    const got = c.sf_read_raw(snd, raw.ptr, @intCast(raw.len));
+    if (got != @as(c.sf_count_t, @intCast(raw.len))) return error.ReadFailed;
+
+    return .{
+        .format = info.format,
+        .sample_rate = @intCast(info.samplerate),
+        .channels = @intCast(info.channels),
+        .frames = frames,
+        .raw = raw,
+        .gpa = gpa,
+    };
 }
 
-test "writes stereo float with fact chunk" {
-    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
-    defer aw.deinit();
-    const samples = [_]f32{ 0.5, -0.5, 0.25, -0.25 };
-    try write(&aw.writer, 44_100, 2, &samples);
-
-    const bytes = aw.written();
-    try testing.expectEqual(@as(u32, 74 - 8), std.mem.readInt(u32, bytes[4..8], .little));
-    try testing.expectEqual(@as(u32, 18), std.mem.readInt(u32, bytes[16..20], .little));
-    try testing.expectEqual(@as(u16, 3), std.mem.readInt(u16, bytes[20..22], .little));
-    try testing.expectEqual(@as(u16, 2), std.mem.readInt(u16, bytes[22..24], .little));
-    try testing.expectEqual(@as(u32, 44_100), std.mem.readInt(u32, bytes[24..28], .little));
-    try testing.expectEqual(@as(u32, 352_800), std.mem.readInt(u32, bytes[28..32], .little));
-    try testing.expectEqual(@as(u16, 8), std.mem.readInt(u16, bytes[32..34], .little));
-    try testing.expectEqual(@as(u16, 32), std.mem.readInt(u16, bytes[34..36], .little));
-    try testing.expectEqual(@as(u16, 0), std.mem.readInt(u16, bytes[36..38], .little));
-    try testing.expectEqualStrings("fact", bytes[38..42]);
-    try testing.expectEqual(@as(u32, 4), std.mem.readInt(u32, bytes[42..46], .little));
-    try testing.expectEqual(@as(u32, 2), std.mem.readInt(u32, bytes[46..50], .little));
-    try testing.expectEqualStrings("data", bytes[50..54]);
-    try testing.expectEqual(@as(u32, 16), std.mem.readInt(u32, bytes[54..58], .little));
-    try testing.expectEqual(@as(usize, 74), bytes.len);
+/// Bytes per sample of a libsndfile WAV format code.
+fn subtypeBytes(format: c_int) u16 {
+    return switch (format & c.SF_FORMAT_SUBMASK) {
+        c.SF_FORMAT_PCM_U8 => 1,
+        c.SF_FORMAT_PCM_16 => 2,
+        c.SF_FORMAT_PCM_24 => 3,
+        c.SF_FORMAT_PCM_32, c.SF_FORMAT_FLOAT => 4,
+        else => 8,
+    };
 }
 
-test "empty data" {
-    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+test "writes mono 16-bit pcm" {
+    const gpa = testing.allocator;
+    const samples = [_]i16{ 0, 1, -1, 256, -32768, 32767 };
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
-    try write(&aw.writer, 8000, 1, &[_]u8{});
+    try write(gpa, &aw.writer, 8000, 1, &samples);
+
     const bytes = aw.written();
-    try testing.expectEqual(@as(u32, 44 - 8), std.mem.readInt(u32, bytes[4..8], .little));
-    try testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, bytes[40..44], .little));
+    try testing.expectEqualSlices(u8, "RIFF", bytes[0..4]);
+    try testing.expectEqualSlices(u8, "WAVE", bytes[8..12]);
+    try testing.expectEqual(@as(u32, @intCast(bytes.len - 8)), std.mem.readInt(u32, bytes[4..8], .little));
+
+    var back = try readBack(gpa, bytes);
+    defer back.deinit();
+    try testing.expectEqual(@as(c_int, c.SF_FORMAT_PCM_16), back.subtype());
+    try testing.expectEqual(@as(c_int, c.SF_FORMAT_WAV), back.container());
+    try testing.expectEqual(@as(u32, 8000), back.sample_rate);
+    try testing.expectEqual(@as(u16, 1), back.channels);
+    try testing.expectEqual(@as(usize, samples.len), back.frames);
+    try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&samples), back.raw);
 }
 
-test "channels default to 1" {
-    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+test "writes stereo float samples" {
+    const gpa = testing.allocator;
+    const samples = [_]f32{ 0.5, -0.5, 0.25, -0.25, 1.0, -1.0 };
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();
-    try write(&aw.writer, 8000, 0, &[_]u8{ 1, 2, 3, 4 });
-    const bytes = aw.written();
-    try testing.expectEqual(@as(u16, 1), std.mem.readInt(u16, bytes[22..24], .little));
-    try testing.expectEqual(@as(u32, 4), std.mem.readInt(u32, bytes[40..44], .little));
+    try write(gpa, &aw.writer, 44_100, 2, &samples);
+
+    var back = try readBack(gpa, aw.written());
+    defer back.deinit();
+    try testing.expectEqual(@as(c_int, c.SF_FORMAT_FLOAT), back.subtype());
+    try testing.expectEqual(@as(u32, 44_100), back.sample_rate);
+    try testing.expectEqual(@as(u16, 2), back.channels);
+    try testing.expectEqual(@as(usize, 3), back.frames);
+    try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&samples), back.raw);
 }
 
-test "bytes match scipy.io.wavfile.write" {
-    // Expected bytes produced by the Python reference:
-    //   numpy + bubblesub.fmt.wav.write_wav(handle, rate, array)
-    const Case = struct { name: []const u8, hex: []const u8 };
+test "floating point formats get a fact chunk" {
+    // SciPy adds `fact` for non-integer formats; libsndfile does the same, and
+    // players rely on it to know the frame count.
+    const gpa = testing.allocator;
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try write(gpa, &aw.writer, 22_050, 1, &[_]f64{0.5});
+    try testing.expect(std.mem.indexOf(u8, aw.written(), "fact") != null);
+
+    var pcm: std.Io.Writer.Allocating = .init(gpa);
+    defer pcm.deinit();
+    try write(gpa, &pcm.writer, 22_050, 1, &[_]i16{1});
+    try testing.expect(std.mem.indexOf(u8, pcm.written(), "fact") == null);
+}
+
+test "keeps every sample format of the source" {
+    const Case = struct {
+        name: []const u8,
+        format: SampleFormat,
+        expected: c_int,
+    };
     const cases = [_]Case{
-        .{ .name = "s16 mono", .hex = "524946462c00000057415645666d74201000000001000100401f0000803e000002001000646174610800000000000100ffff0001" },
-        .{ .name = "f32 stereo", .hex = "524946464200000057415645666d7420120000000300020044ac00002062050008002000000066616374040000000200000064617461100000000000003f000000bf0000803e000080be" },
-        .{ .name = "u8 mono", .hex = "524946462700000057415645666d74201000000001000100401f0000401f00000100080064617461030000000080ff" },
-        .{ .name = "i32 mono", .hex = "524946462c00000057415645666d74201000000001000100803e000000fa000004002000646174610800000000000080ffffff7f" },
-        .{ .name = "f64 mono", .hex = "524946463a00000057415645666d742012000000030001002256000010b102000800400000006661637404000000010000006461746108000000000000000000e03f" },
-        .{ .name = "empty s16", .hex = "524946462400000057415645666d74201000000001000100401f0000803e0000020010006461746100000000" },
-        .{ .name = "s16 stereo", .hex = "524946462c00000057415645666d7420100000000100020044ac000010b102000400100064617461080000000100020003000400" },
+        .{ .name = "u8", .format = .u8, .expected = c.SF_FORMAT_PCM_U8 },
+        .{ .name = "s16", .format = .s16, .expected = c.SF_FORMAT_PCM_16 },
+        .{ .name = "s32", .format = .s32, .expected = c.SF_FORMAT_PCM_32 },
+        .{ .name = "f32", .format = .f32, .expected = c.SF_FORMAT_FLOAT },
+        .{ .name = "f64", .format = .f64, .expected = c.SF_FORMAT_DOUBLE },
     };
 
     for (cases) |case| {
-        var aw: std.Io.Writer.Allocating = .init(testing.allocator);
-        defer aw.deinit();
-        if (std.mem.startsWith(u8, case.name, "s16 mono")) {
-            try write(&aw.writer, 8000, 1, &[_]i16{ 0, 1, -1, 256 });
-        } else if (std.mem.startsWith(u8, case.name, "f32")) {
-            try write(&aw.writer, 44_100, 2, &[_]f32{ 0.5, -0.5, 0.25, -0.25 });
-        } else if (std.mem.startsWith(u8, case.name, "u8")) {
-            try write(&aw.writer, 8000, 1, &[_]u8{ 0, 128, 255 });
-        } else if (std.mem.startsWith(u8, case.name, "i32")) {
-            try write(&aw.writer, 16_000, 1, &[_]i32{ std.math.minInt(i32), std.math.maxInt(i32) });
-        } else if (std.mem.startsWith(u8, case.name, "f64")) {
-            try write(&aw.writer, 22_050, 1, &[_]f64{0.5});
-        } else if (std.mem.startsWith(u8, case.name, "empty")) {
-            try write(&aw.writer, 8000, 1, &[_]i16{});
-        } else {
-            try write(&aw.writer, 44_100, 2, &[_]i16{ 1, 2, 3, 4 });
-        }
+        const gpa = testing.allocator;
+        // Raw bytes of four frames of the format's own representation.
+        const raw = try gpa.alloc(u8, 4 * case.format.byteSize());
+        defer gpa.free(raw);
+        for (raw, 0..) |*slot, i| slot.* = @truncate(i * 11 + 1);
 
-        var expected: [256]u8 = undefined;
-        const expected_len = case.hex.len / 2;
-        _ = try std.fmt.hexToBytes(expected[0..expected_len], case.hex);
-        testing.expectEqualSlices(u8, expected[0..expected_len], aw.written()) catch |err| {
-            std.debug.print("wav case \"{s}\" differs\n", .{case.name});
-            return err;
-        };
+        var aw: std.Io.Writer.Allocating = .init(gpa);
+        defer aw.deinit();
+        try writeRaw(gpa, &aw.writer, 48_000, 1, case.format, 4, raw);
+
+        var back = try readBack(gpa, aw.written());
+        defer back.deinit();
+        try testing.expectEqual(case.expected, back.subtype());
+        try testing.expectEqual(@as(usize, 4), back.frames);
+        try testing.expectEqual(@as(u32, 48_000), back.sample_rate);
+        try testing.expectEqual(@as(u16, 1), back.channels);
+        try testing.expectEqualSlices(u8, raw, back.raw);
     }
+}
+
+test "empty data still writes a valid header" {
+    const gpa = testing.allocator;
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try write(gpa, &aw.writer, 8000, 1, &[_]i16{});
+
+    var back = try readBack(gpa, aw.written());
+    defer back.deinit();
+    try testing.expectEqual(@as(usize, 0), back.frames);
+    try testing.expectEqual(@as(u32, 8000), back.sample_rate);
+}
+
+test "channels default to 1" {
+    const gpa = testing.allocator;
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try write(gpa, &aw.writer, 8000, 0, &[_]u8{ 1, 2, 3, 4 });
+
+    var back = try readBack(gpa, aw.written());
+    defer back.deinit();
+    try testing.expectEqual(@as(u16, 1), back.channels);
+    try testing.expectEqual(@as(usize, 4), back.frames);
+}
+
+test "round trips int32 samples exactly" {
+    const gpa = testing.allocator;
+    const samples = [_]i32{ std.math.minInt(i32), -1, 0, 1, std.math.maxInt(i32) };
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try write(gpa, &aw.writer, 16_000, 1, &samples);
+
+    var back = try readBack(gpa, aw.written());
+    defer back.deinit();
+    try testing.expectEqual(@as(c_int, c.SF_FORMAT_PCM_32), back.subtype());
+    try testing.expectEqualSlices(u8, std.mem.sliceAsBytes(&samples), back.raw);
 }

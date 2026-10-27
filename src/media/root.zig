@@ -2,17 +2,18 @@
 //! video band helpers, libass rendering and PNG encoding.
 //!
 //! Mirrors the parts of the Python program that used `ffms2`,
-//! `numpy`/`pyfftw` (spectrogram), `ass_renderer` (libass) and `PIL` (PNG
-//! screenshots):
+//! `numpy`/`pyfftw` (spectrogram), `ass_renderer` (libass), `PIL` (PNG
+//! screenshots and the Lanczos resize) and, here, the system C libraries the
+//! numeric work of those Python packages delegated to:
 //!
 //! | Zig | Python |
 //! |---|---|
 //! | `ffms` | `ffms2` usage in `api/audio_stream.py`, `api/video_stream.py` |
-//! | `fft` | `numpy.fft` / `pyfftw` |
+//! | `fft` | `numpy.fft` / `pyfftw` (both FFTW in `libfftw3f`) |
 //! | `spectrogram` | `ui/audio/audio_preview.py` (`SpectrumWorker`) |
 //! | `video_band` | `ui/audio/video_preview.py` (`VideoBandWorker`) |
-//! | `ass_render` | `ref/ass_renderer` (libass) |
-//! | `png` | `PIL.Image.save` for screenshots |
+//! | `ass_render` | `ref/ass_renderer` (libass, pixman, libswscale) |
+//! | `png` | `PIL.Image.save` for screenshots (libpng) |
 
 const std = @import("std");
 

@@ -6,23 +6,17 @@
 //! alpha-composites the `ASS_Image` linked list returned by `ass_render_frame`
 //! into an RGBA bitmap and resizes it horizontally by the pixel aspect ratio.
 //!
-//! The blend follows `renderer.py` operation by operation:
-//!
-//! ```python
-//! overlay[..., :3] = (red, green, blue)
-//! overlay[..., 3] = mask
-//! overlay[..., 3] = (overlay[..., 3] * (1.0 - alpha / 255.0)).astype(uint8)
-//! src_color = overlay[..., :3] / 255
-//! src_alpha = overlay[..., 3] / 255
-//! out_alpha = src_alpha + dst_alpha * (1 - src_alpha)
-//! out_color = src_color * src_alpha + dst_color * dst_alpha * (1 - src_alpha)
-//! ```
-//!
-//! so the result is premultiplied (the colour is *not* divided by the output
-//! alpha), starting from a fully transparent destination.
+//! The compositing `renderer.py` did per pixel with numpy
+//! (`out = colour * src_alpha + dst * dst_alpha * (1 - src_alpha)`, i.e. the
+//! premultiplied "over" operator, starting from a fully transparent
+//! destination) is `pixman_image_composite32` with `PIXMAN_OP_OVER`: the
+//! layer's colour is a solid fill, its mask an `a8` image. The horizontal
+//! Lanczos resize is `sws_scale` with `SWS_LANCZOS`, the filter PIL used.
 
 const std = @import("std");
 const c = @import("c_ass");
+const pixman = @import("c_pixman");
+const swscale = @import("c_swscale");
 const Allocator = std.mem.Allocator;
 
 pub const Error = error{
@@ -38,7 +32,11 @@ pub const Error = error{
     BadResolution,
     /// The output buffer does not hold `width * height * 4` bytes.
     BadOutputSize,
+    /// `sws_scale` refused to resize the subtitle layer.
+    ResizeFailed,
     OutOfMemory,
+    /// A dimension does not fit pixman's `int` geometry.
+    ResolutionTooLarge,
 };
 
 /// `MessageLevel.MSGL_NONE` — the Python code only logged messages at or below
@@ -216,175 +214,183 @@ pub const AssRenderer = struct {
 
         @memset(out_rgba[0..total], 0);
 
+        var canvas = try Canvas.init(self.allocator, out_rgba[0..total], width, height);
+        defer canvas.deinit();
+
         const layers = try self.renderRaw(time_ms, self.allocator);
         defer self.allocator.free(layers);
-        for (layers) |layer| composite(layer, out_rgba, width, height);
+        for (layers) |layer| try canvas.blend(layer, width, height);
 
-        const scaled_width: i64 = @intFromFloat(@as(f64, @floatFromInt(width)) * aspect_ratio);
-        if (scaled_width != @as(i64, @intCast(width)) and scaled_width > 0) {
-            try resizeHorizontally(self.allocator, out_rgba, width, height, scaled_width);
+        // `int(width * aspect_ratio)`, kept only when it stays inside the
+        // frame and actually changes the width.
+        const scaled: f64 = @floatFromInt(width);
+        const scaled_width: i64 = @intFromFloat(scaled * aspect_ratio);
+        if (scaled_width > 0 and scaled_width != @as(i64, @intCast(width))) {
+            const target: u32 = @intCast(scaled_width);
+            try canvas.resizeHorizontally(out_rgba[0..total], width, height, target);
         }
     }
 };
 
-/// Byte of a layer's mask row; `null` when the layer has no bitmap.
-fn layerRow(layer: Layer, y: usize) ?[]const u8 {
-    const bitmap = layer.bitmap orelse return null;
-    if (layer.stride == 0 or layer.w == 0) return null;
-    return bitmap[y * layer.stride ..][0..layer.w];
-}
-
-/// Composite one `ASS_Image` layer into `out_rgba`, following `renderer.py`
-/// operation by operation.
-fn composite(layer: Layer, out_rgba: []u8, width: u32, height: u32) void {
-    if (layer.w == 0 or layer.h == 0) return;
-
-    const out_width: i64 = @intCast(width);
-    const out_height: i64 = @intCast(height);
-    const layer_w: i64 = @intCast(layer.w);
-    const layer_h: i64 = @intCast(layer.h);
-
-    // `image_data[dst_y : dst_y + h, dst_x : dst_x + w]`: libass clips its
-    // bitmaps to the frame, so negative placements only need the source index
-    // to start further in (`src_x = dst_x - layer.dst_x` handles that).
-    const dst_x_start: i64 = @max(layer.dst_x, 0);
-    const dst_y_start: i64 = @max(layer.dst_y, 0);
-    const dst_x_end: i64 = @min(layer.dst_x + layer_w, out_width);
-    const dst_y_end: i64 = @min(layer.dst_y + layer_h, out_height);
-    if (dst_x_start >= dst_x_end or dst_y_start >= dst_y_end) return;
-
-    // `overlay[..., 3] * (1.0 - alpha / 255.0)` then `.astype(np.uint8)`:
-    // numpy truncates toward zero, so the mask is quantized before it is used.
-    const alpha_factor: f64 = 1.0 - @as(f64, @floatFromInt(layer.alpha)) / 255.0;
-    const src_color_r: f64 = @as(f64, @floatFromInt(layer.red)) / 255.0;
-    const src_color_g: f64 = @as(f64, @floatFromInt(layer.green)) / 255.0;
-    const src_color_b: f64 = @as(f64, @floatFromInt(layer.blue)) / 255.0;
-
-    var dst_y = dst_y_start;
-    while (dst_y < dst_y_end) : (dst_y += 1) {
-        const src_y: usize = @intCast(dst_y - layer.dst_y);
-        const row = layerRow(layer, src_y) orelse break;
-        var dst_x = dst_x_start;
-        while (dst_x < dst_x_end) : (dst_x += 1) {
-            const src_x: usize = @intCast(dst_x - layer.dst_x);
-            const mask = row[src_x];
-            const quantized: u8 = truncateChannel(@as(f64, @floatFromInt(mask)) * alpha_factor);
-            const src_alpha: f64 = @as(f64, @floatFromInt(quantized)) / 255.0;
-
-            const offset = (@as(usize, @intCast(dst_y)) * width + @as(usize, @intCast(dst_x))) * 4;
-            const dst_r = @as(f64, @floatFromInt(out_rgba[offset + 0])) / 255.0;
-            const dst_g = @as(f64, @floatFromInt(out_rgba[offset + 1])) / 255.0;
-            const dst_b = @as(f64, @floatFromInt(out_rgba[offset + 2])) / 255.0;
-            const dst_alpha = @as(f64, @floatFromInt(out_rgba[offset + 3])) / 255.0;
-
-            const inv = 1.0 - src_alpha;
-            const out_alpha = src_alpha + dst_alpha * inv;
-            const dst_scale = dst_alpha * inv;
-            out_rgba[offset + 0] = truncateChannel((src_color_r * src_alpha + dst_r * dst_scale) * 255.0);
-            out_rgba[offset + 1] = truncateChannel((src_color_g * src_alpha + dst_g * dst_scale) * 255.0);
-            out_rgba[offset + 2] = truncateChannel((src_color_b * src_alpha + dst_b * dst_scale) * 255.0);
-            out_rgba[offset + 3] = truncateChannel(out_alpha * 255.0);
-        }
-    }
-}
-
-/// numpy's `astype(np.uint8)`: truncate toward zero and clamp.
-fn truncateChannel(value: f64) u8 {
-    if (!(value > 0)) return 0;
-    if (value >= 255.0) return 255;
-    return @intFromFloat(value);
-}
-
-/// `PIL.Image.resize(..., LANCZOS)` in the horizontal direction only, followed
-/// by `final.paste(ret, ((frame_width - ret.width) // 2, 0))` on a transparent
-/// frame-sized canvas.
+/// The RGBA canvas as a pixman image: the destination every `ASS_Image` layer
+/// is blended onto with `PIXMAN_OP_OVER`.
 ///
-/// Mirrors PIL's resampler: Lanczos-3 kernel (`3·sin(πx)·sin(πx/3)/(π²x²)`),
-/// support widened by the downscale factor so the filter stays anti-aliased.
-fn resizeHorizontally(
+/// The buffer is `width * height` RGBA pixels, which pixman calls
+/// `PIXMAN_a8b8g8r8` on a little-endian host (pixman names the channels
+/// most-significant byte first).
+const Canvas = struct {
+    image: *pixman.pixman_image_t,
     gpa: Allocator,
-    out_rgba: []u8,
-    width: u32,
-    height: u32,
-    scaled_width: i64,
-) Error!void {
-    const source_width: usize = width;
-    const target_width: usize = @intCast(scaled_width);
-    const row_len = source_width * 4;
-    const total = row_len * @as(usize, height);
+    /// Scratch a8 mask of the layer being composited.
+    mask: std.ArrayList(u8) = .empty,
 
-    const source = try gpa.dupe(u8, out_rgba[0..total]);
-    defer gpa.free(source);
-    @memset(out_rgba[0..total], 0);
-
-    const paste_x: i64 = @divFloor(@as(i64, @intCast(width)) - scaled_width, 2);
-
-    // Precompute the filter for every target column: PIL normalizes the
-    // weights and clamps the window to the source.
-    const scale = @as(f64, @floatFromInt(source_width)) / @as(f64, @floatFromInt(target_width));
-    const filter_scale = @max(scale, 1.0);
-    const support = 3.0 * filter_scale;
-
-    var column: usize = 0;
-    var first_sample: std.ArrayList(usize) = .empty;
-    defer first_sample.deinit(gpa);
-    var weights: std.ArrayList(f64) = .empty;
-    defer weights.deinit(gpa);
-
-    while (column < target_width) : (column += 1) {
-        const center = (@as(f64, @floatFromInt(column)) + 0.5) * scale;
-        const window_start: i64 = @max(0, @as(i64, @intFromFloat(@floor(center - support))));
-        const window_end: i64 = @min(@as(i64, @intCast(source_width)), std.math.lossyCast(i64, @ceil(center + support)));
-
-        first_sample.clearRetainingCapacity();
-        weights.clearRetainingCapacity();
-        var weight_sum: f64 = 0;
-        var sample = window_start;
-        while (sample < window_end) : (sample += 1) {
-            const distance = (@as(f64, @floatFromInt(sample)) + 0.5 - center) / filter_scale;
-            const weight = lanczos(distance);
-            weight_sum += weight;
-            try first_sample.append(gpa, @intCast(sample));
-            try weights.append(gpa, weight);
+    fn init(gpa: Allocator, pixels: []u8, width: u32, height: u32) Error!Canvas {
+        const stride = std.math.mul(usize, width, 4) catch return error.ResolutionTooLarge;
+        if (stride > std.math.maxInt(c_int) or height > std.math.maxInt(c_int)) {
+            return error.ResolutionTooLarge;
         }
-        if (weight_sum == 0) continue;
+        const image = pixman.pixman_image_create_bits(
+            pixman.PIXMAN_a8b8g8r8,
+            @intCast(width),
+            @intCast(height),
+            @ptrCast(@alignCast(pixels.ptr)),
+            @intCast(stride),
+        ) orelse return error.OutOfMemory;
+        return .{ .image = image, .gpa = gpa };
+    }
 
-        const dst_x = paste_x + @as(i64, @intCast(column));
-        if (dst_x < 0 or dst_x >= @as(i64, @intCast(width))) continue;
-        const dst_column: usize = @intCast(dst_x);
+    fn deinit(self: *Canvas) void {
+        _ = pixman.pixman_image_unref(self.image);
+        self.mask.deinit(self.gpa);
+    }
 
-        for (0..height) |y| {
-            const row_offset = y * row_len;
-            var accum = [4]f64{ 0, 0, 0, 0 };
-            for (first_sample.items, weights.items) |sample_index, weight| {
-                const src = row_offset + sample_index * 4;
-                for (0..4) |channel| {
-                    accum[channel] += @as(f64, @floatFromInt(source[src + channel])) * weight;
-                }
+    /// Blends one `ASS_Image` layer, following `renderer.py`:
+    ///
+    /// ```python
+    /// overlay[..., 3] = (mask * (1.0 - alpha / 255.0)).astype(np.uint8)
+    /// src_alpha = overlay[..., 3] / 255
+    /// out_alpha = src_alpha + dst_alpha * (1 - src_alpha)
+    /// out_color = colour * src_alpha + dst_color * dst_alpha * (1 - src_alpha)
+    /// ```
+    ///
+    /// The layer's alpha factor is folded into the mask (as `astype(uint8)`
+    /// truncates it), the colour becomes a pixman solid fill with full alpha
+    /// and `PIXMAN_OP_OVER` does the premultiplied "over" arithmetic:
+    /// `out = colour * mask + dst * (1 - mask)`.
+    fn blend(self: *Canvas, layer: Layer, width: u32, height: u32) Error!void {
+        if (layer.w == 0 or layer.h == 0) return;
+        const bitmap = layer.bitmap orelse return;
+
+        // The mask rect placed on the canvas, intersected with the canvas.
+        const left: i64 = @max(layer.dst_x, 0);
+        const top: i64 = @max(layer.dst_y, 0);
+        const right: i64 = @min(layer.dst_x + @as(i64, @intCast(layer.w)), @as(i64, width));
+        const bottom: i64 = @min(layer.dst_y + @as(i64, @intCast(layer.h)), @as(i64, height));
+        if (left >= right or top >= bottom) return;
+
+        const columns: u32 = @intCast(right - left);
+        const rows: u32 = @intCast(bottom - top);
+
+        // pixman wants the mask rows padded to a 32-bit boundary.
+        const stride: usize = @as(usize, columns + 3) & ~@as(usize, 3);
+        const needed = std.math.mul(usize, stride, rows) catch return error.OutOfMemory;
+        try self.mask.resize(self.gpa, needed);
+
+        const alpha_factor = 1.0 - @as(f64, @floatFromInt(layer.alpha)) / 255.0;
+        for (0..rows) |row| {
+            const src_row: usize = @intCast(top + @as(i64, @intCast(row)) - layer.dst_y);
+            const src_offset = src_row * layer.stride + @as(usize, @intCast(left - layer.dst_x));
+            const src = bitmap[src_offset..][0..columns];
+            const dst = self.mask.items[row * stride ..][0..columns];
+            for (src, dst) |mask, *out| {
+                // numpy's `astype(np.uint8)`: truncate toward zero.
+                const value = @as(f64, @floatFromInt(mask)) * alpha_factor;
+                out.* = if (value > 0) @intFromFloat(@min(value, 255.0)) else 0;
             }
-            const dst = row_offset + dst_column * 4;
-            for (0..4) |channel| {
-                out_rgba[dst + channel] = roundChannel(accum[channel] / weight_sum);
-            }
+        }
+
+        const mask_image = pixman.pixman_image_create_bits(
+            pixman.PIXMAN_a8,
+            @intCast(columns),
+            @intCast(rows),
+            @ptrCast(@alignCast(self.mask.items.ptr)),
+            @intCast(stride),
+        ) orelse return error.OutOfMemory;
+        defer _ = pixman.pixman_image_unref(mask_image);
+
+        const color = pixman.pixman_color_t{
+            .red = @as(u16, layer.red) * 0x101,
+            .green = @as(u16, layer.green) * 0x101,
+            .blue = @as(u16, layer.blue) * 0x101,
+            .alpha = 0xffff,
+        };
+        const source = pixman.pixman_image_create_solid_fill(&color) orelse return error.OutOfMemory;
+        defer _ = pixman.pixman_image_unref(source);
+
+        pixman.pixman_image_composite32(
+            pixman.PIXMAN_OP_OVER,
+            source,
+            mask_image,
+            self.image,
+            0,
+            0,
+            0,
+            0,
+            @intCast(left),
+            @intCast(top),
+            @intCast(columns),
+            @intCast(rows),
+        );
+    }
+
+    /// `PIL.Image.resize((scaled_width, height), LANCZOS)` on the horizontal
+    /// axis alone, then `final.paste(ret, ((width - scaled_width) // 2, 0))`
+    /// onto a transparent frame-sized canvas.
+    fn resizeHorizontally(self: *Canvas, out_rgba: []u8, width: u32, height: u32, scaled_width: u32) Error!void {
+        const row_bytes = std.math.mul(usize, scaled_width, 4) catch return error.OutOfMemory;
+        const scaled = try self.gpa.alloc(u8, row_bytes * height);
+        defer self.gpa.free(scaled);
+
+        const context = swscale.sws_getContext(
+            @intCast(width),
+            @intCast(height),
+            swscale.AV_PIX_FMT_RGBA,
+            @intCast(scaled_width),
+            @intCast(height),
+            swscale.AV_PIX_FMT_RGBA,
+            swscale.SWS_LANCZOS,
+            null,
+            null,
+            null,
+        ) orelse return error.OutOfMemory;
+        defer swscale.sws_freeContext(context);
+
+        const source_planes = [4]?[*]const u8{ out_rgba.ptr, null, null, null };
+        const source_strides = [4]c_int{ @intCast(width * 4), 0, 0, 0 };
+        const dest_planes = [4]?[*]u8{ scaled.ptr, null, null, null };
+        const dest_strides = [4]c_int{ @intCast(row_bytes), 0, 0, 0 };
+        if (swscale.sws_scale(context, &source_planes, &source_strides, 0, @intCast(height), &dest_planes, &dest_strides) < 0) {
+            return error.ResizeFailed;
+        }
+
+        // `paste` overwrites: the scaled layer is copied at its centred
+        // offset, and a negative offset crops it at the left.
+        @memset(out_rgba, 0);
+        const paste_x: i64 = @divFloor(@as(i64, @intCast(width)) - @as(i64, @intCast(scaled_width)), 2);
+        for (0..height) |row| {
+            const dst_left = @max(paste_x, 0);
+            const src_left = @max(-paste_x, 0);
+            const count = @min(@as(i64, @intCast(scaled_width)) - src_left, @as(i64, @intCast(width)) - dst_left);
+            if (count <= 0) continue;
+            const dst_offset = (@as(usize, row) * width + @as(usize, @intCast(dst_left))) * 4;
+            const src_offset = (@as(usize, row) * scaled_width + @as(usize, @intCast(src_left))) * 4;
+            @memcpy(
+                out_rgba[dst_offset..][0 .. @as(usize, @intCast(count)) * 4],
+                scaled[src_offset..][0 .. @as(usize, @intCast(count)) * 4],
+            );
         }
     }
-}
-
-/// `sin(πx)·sin(πx/3) / (π²x²/3)` — PIL's `lanczos_filter`.
-fn lanczos(x: f64) f64 {
-    if (x == 0) return 1;
-    const abs = @abs(x);
-    if (abs >= 3.0) return 0;
-    const pi_x = std.math.pi * x;
-    return 3.0 * @sin(pi_x) * @sin(pi_x / 3.0) / (pi_x * pi_x);
-}
-
-/// PIL's `clip8`: round to nearest and clamp.
-fn roundChannel(value: f64) u8 {
-    if (!(value > 0)) return 0;
-    if (value >= 255.0) return 255;
-    return @intFromFloat(value + 0.5);
-}
+};
 
 /// `AssLibrary._message_cb`: log libass messages at or below
 /// `message_level`. The Python code passed `MSGL_NONE`, which no message
@@ -552,4 +558,36 @@ test "aspect ratio widens and centers the frame" {
     }
     try testing.expect(!left_opaque);
     try testing.expect(middle_opaque);
+}
+
+test "widening stretches the subtitle horizontally" {
+    // A wider aspect ratio resamples the layer to a wider canvas; the drawn
+    // pixels must spread out past the narrow frame's right edge.
+    var renderer = try AssRenderer.init(testing.allocator);
+    defer renderer.deinit();
+    try renderer.setSource(test_ass_file, 200, 100);
+
+    const width: u32 = 200;
+    const height: u32 = 100;
+    const narrow = try testing.allocator.alloc(u8, width * height * 4);
+    defer testing.allocator.free(narrow);
+    const wide = try testing.allocator.alloc(u8, width * height * 4);
+    defer testing.allocator.free(wide);
+
+    try renderer.render(6210, 1.0, narrow, width, height);
+    try renderer.render(6210, 2.0, wide, width, height);
+
+    var narrow_columns: usize = 0;
+    var wide_columns: usize = 0;
+    for (0..width) |x| {
+        var in_narrow = false;
+        var in_wide = false;
+        for (0..height) |y| {
+            if (narrow[(y * width + x) * 4 + 3] > 0) in_narrow = true;
+            if (wide[(y * width + x) * 4 + 3] > 0) in_wide = true;
+        }
+        if (in_narrow) narrow_columns += 1;
+        if (in_wide) wide_columns += 1;
+    }
+    try testing.expect(wide_columns > narrow_columns);
 }

@@ -19,6 +19,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const media = @import("media");
+const pixman = @import("c_pixman");
 const util = @import("util");
 
 const base_streams = @import("base_streams.zig");
@@ -415,7 +416,7 @@ pub const VideoStream = struct {
         try self.getFrame(@intCast(frame_idx), grab_width, grab_height, frame);
 
         if (!include_subs) {
-            try writePng(self.ctx.io, path, grab_width, grab_height, frame);
+            try writePng(self.gpa, self.ctx.io, path, grab_width, grab_height, frame);
             return;
         }
 
@@ -431,9 +432,9 @@ pub const VideoStream = struct {
 
         const composited = try self.gpa.alloc(u8, pixel_count * 3);
         defer self.gpa.free(composited);
-        compositeSubtitles(frame, subs, composited);
+        try compositeSubtitles(self.gpa, frame, subs, composited);
 
-        try writePng(self.ctx.io, path, grab_width, grab_height, composited);
+        try writePng(self.gpa, self.ctx.io, path, grab_width, grab_height, composited);
     }
 
     // -- internals ---------------------------------------------------------
@@ -577,42 +578,84 @@ fn indexOfScalar(items: []const i64, value: i64) ?usize {
 /// `PIL.Image.composite(subs_image, image, subs_image)`.
 ///
 /// `composite(image1, image2, mask)` is `image2.copy().paste(image1, None,
-/// mask)`; with an RGBA mask `Image.paste` blends with the mask's alpha band,
-/// using C integer arithmetic: `(src * alpha + dst * (255 - alpha)) / 255`,
-/// truncated.
-fn compositeSubtitles(frame: []const u8, subs_rgba: []const u8, out: []u8) void {
+/// mask)`; with an RGBA mask `Image.paste` blends with the mask's alpha band:
+/// `out = (src * alpha + dst * (255 - alpha)) / 255` per channel, where the
+/// subtitle layer is premultiplied (libass already scaled its colour by the
+/// coverage), which makes it exactly the premultiplied "over" operator. That
+/// is `pixman_image_composite32(PIXMAN_OP_OVER, ...)`.
+///
+/// pixman addresses pixels through 32-bit rows, so the frame is staged in an
+/// RGBA buffer (alpha 255, i.e. an opaque backdrop) and the colour channels
+/// are copied out afterwards.
+fn compositeSubtitles(
+    gpa: Allocator,
+    frame: []const u8,
+    subs_rgba: []const u8,
+    out: []u8,
+) !void {
     std.debug.assert(frame.len == out.len);
     std.debug.assert(subs_rgba.len == out.len / 3 * 4);
-    var i: usize = 0;
-    while (i < out.len) : (i += 3) {
-        const mask: u32 = subs_rgba[i / 3 * 4 + 3];
-        if (mask == 0) {
-            out[i + 0] = frame[i + 0];
-            out[i + 1] = frame[i + 1];
-            out[i + 2] = frame[i + 2];
-            continue;
-        }
-        if (mask == 255) {
-            out[i + 0] = subs_rgba[i / 3 * 4 + 0];
-            out[i + 1] = subs_rgba[i / 3 * 4 + 1];
-            out[i + 2] = subs_rgba[i / 3 * 4 + 2];
-            continue;
-        }
-        const inverse: u32 = 255 - mask;
-        inline for (0..3) |channel| {
-            const subs_value: u32 = subs_rgba[i / 3 * 4 + channel];
-            const frame_value: u32 = frame[i + channel];
-            out[i + channel] = @intCast((subs_value * mask + frame_value * inverse) / 255);
-        }
+
+    const pixels = out.len / 3;
+    const row_bytes = std.math.mul(usize, pixels, 4) catch return error.OutOfMemory;
+    const width = row_bytes / 4;
+    const height = pixels / width;
+
+    const staged = try gpa.alloc(u8, row_bytes);
+    defer gpa.free(staged);
+    for (0..pixels) |i| {
+        staged[i * 4 + 0] = frame[i * 3 + 0];
+        staged[i * 4 + 1] = frame[i * 3 + 1];
+        staged[i * 4 + 2] = frame[i * 3 + 2];
+        staged[i * 4 + 3] = 255;
+    }
+
+    const dest = pixman.pixman_image_create_bits(
+        pixman.PIXMAN_a8b8g8r8,
+        @intCast(width),
+        @intCast(height),
+        @ptrCast(@alignCast(staged.ptr)),
+        @intCast(row_bytes),
+    ) orelse return error.OutOfMemory;
+    defer _ = pixman.pixman_image_unref(dest);
+
+    const source = pixman.pixman_image_create_bits(
+        pixman.PIXMAN_a8b8g8r8,
+        @intCast(width),
+        @intCast(height),
+        @ptrCast(@alignCast(@constCast(subs_rgba.ptr))),
+        @intCast(row_bytes),
+    ) orelse return error.OutOfMemory;
+    defer _ = pixman.pixman_image_unref(source);
+
+    pixman.pixman_image_composite32(
+        pixman.PIXMAN_OP_OVER,
+        source,
+        null,
+        dest,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        @intCast(width),
+        @intCast(height),
+    );
+
+    for (0..pixels) |i| {
+        out[i * 3 + 0] = staged[i * 4 + 0];
+        out[i * 3 + 1] = staged[i * 4 + 1];
+        out[i * 3 + 2] = staged[i * 4 + 2];
     }
 }
 
-fn writePng(io: Io, path: []const u8, width: u32, height: u32, pixels: []const u8) !void {
+fn writePng(gpa: Allocator, io: Io, path: []const u8, width: u32, height: u32, pixels: []const u8) !void {
     var file = try Io.Dir.cwd().createFile(io, path, .{});
     defer file.close(io);
     var buffer: [64 * 1024]u8 = undefined;
     var writer = file.writer(io, &buffer);
-    try media.png.write(&writer.interface, width, height, 3, pixels);
+    try media.png.write(gpa, &writer.interface, width, height, 3, pixels);
     try writer.interface.flush();
 }
 
@@ -1196,4 +1239,62 @@ test "the video index is cached in cache_dir" {
     const expected = try media.ffms.cachePath(testing.allocator, testing.io, path, cache_dir);
     defer testing.allocator.free(expected);
     try Io.Dir.cwd().access(testing.io, expected, .{});
+}
+
+test "compositeSubtitles blends with the subtitle alpha" {
+    const gpa = testing.allocator;
+    // A 3x2 frame and an RGBA subtitle layer with varying coverage: fully
+    // transparent, half transparent, fully opaque, and premultiplied colours.
+    const width: usize = 3;
+    const height: usize = 2;
+    const pixels = width * height;
+    const frame = try gpa.alloc(u8, pixels * 3);
+    defer gpa.free(frame);
+    const subs = try gpa.alloc(u8, pixels * 4);
+    defer gpa.free(subs);
+    const out = try gpa.alloc(u8, pixels * 3);
+    defer gpa.free(out);
+
+    for (frame, 0..) |*slot, i| slot.* = @intCast(20 + i * 11);
+    for (0..pixels) |i| {
+        // Premultiplied RGBA: the colour is already scaled by the coverage.
+        const alpha: u32 = @intCast((i * 51) % 256);
+        subs[i * 4 + 0] = @intCast(@as(u32, 200) * alpha / 255);
+        subs[i * 4 + 1] = @intCast(@as(u32, 100) * alpha / 255);
+        subs[i * 4 + 2] = @intCast(@as(u32, 50) * alpha / 255);
+        subs[i * 4 + 3] = @intCast(alpha);
+    }
+
+    try compositeSubtitles(gpa, frame, subs, out);
+
+    for (0..pixels) |i| {
+        const alpha: u32 = subs[i * 4 + 3];
+        for (0..3) |channel| {
+            const source: u32 = subs[i * 4 + channel];
+            const target: u32 = frame[i * 3 + channel];
+            // Premultiplied "over" onto an opaque backdrop:
+            // out = src + dst * (1 - alpha). pixman rounds, the reference
+            // truncates, so allow one step.
+            const expected: u32 = source + target * (255 - alpha) / 255;
+            try testing.expect(@abs(@as(i32, out[i * 3 + channel]) - @as(i32, @intCast(expected))) <= 1);
+        }
+    }
+
+    // A fully transparent layer leaves the frame untouched; a fully opaque one
+    // replaces it.
+    @memset(subs, 0);
+    try compositeSubtitles(gpa, frame, subs, out);
+    try testing.expectEqualSlices(u8, frame, out);
+    for (0..pixels) |i| {
+        subs[i * 4 + 0] = 11;
+        subs[i * 4 + 1] = 22;
+        subs[i * 4 + 2] = 33;
+        subs[i * 4 + 3] = 255;
+    }
+    try compositeSubtitles(gpa, frame, subs, out);
+    for (0..pixels) |i| {
+        try testing.expectEqual(@as(u8, 11), out[i * 3 + 0]);
+        try testing.expectEqual(@as(u8, 22), out[i * 3 + 1]);
+        try testing.expectEqual(@as(u8, 33), out[i * 3 + 2]);
+    }
 }

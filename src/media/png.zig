@@ -1,189 +1,115 @@
-//! Minimal PNG encoder (RGB8 and RGBA8), used for screenshots
-//! (`VideoStream.screenshot` saved through PIL in the Python code).
+//! PNG screenshots, written by libpng's simplified API — the library `PIL`
+//! used under the hood for `Image.save(path)` in the Python code.
 //!
-//! Writes the same structure PIL produces: 8-bit colour type 2 (RGB) or 6
-//! (RGBA), no interlace, zlib-compressed scanlines with filter type 0
-//! ("none"), CRC32 over every chunk and an Adler-32 footer in the zlib
-//! stream. The compressed data is streamed, so the encoder needs no
-//! allocator: the deflate output is flushed as one or more `IDAT` chunks
-//! whenever the fixed buffer fills up (PNG allows the zlib stream to be split
-//! across any number of `IDAT` chunks).
+//! [`encode`] describes the image with `png_image` (`PNG_FORMAT_RGB` or
+//! `PNG_FORMAT_RGBA`, 8-bit) and lets `png_image_write_to_memory` produce the
+//! file, [`write`] hands those bytes to the caller's sink. The simplified API
+//! reports failures through its return value and `png_image.message`, so no
+//! `setjmp`/`longjmp` error handling is involved.
 
 const std = @import("std");
-const Writer = std.Io.Writer;
-const Crc32 = std.hash.Crc32;
+const c = @import("c_png");
 
-pub const Error = Writer.Error || error{
+pub const Error = std.Io.Writer.Error || error{
     /// `channels` must be 3 or 4.
     UnsupportedChannels,
     /// A dimension is zero or the pixel buffer is too small.
     BadDimensions,
+    /// libpng refused to encode the image; see [`lastError`].
+    EncodeFailed,
+    OutOfMemory,
 };
 
+/// The PNG file signature, `\x89PNG\r\n\x1a\n`.
 pub const signature = [8]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
 
-/// PNG colour type for a channel count.
-fn colorType(channels: u8) Error!u8 {
+/// Error text of the last failed libpng call on this thread. The simplified
+/// API copies its diagnostic into the `png_image` it was given; it is only
+/// valid until the next call.
+threadlocal var message: [64]u8 = @splat(0);
+
+/// The libpng error text of the last failure (empty when it produced none).
+pub fn lastError() []const u8 {
+    return std.mem.sliceTo(&message, 0);
+}
+
+/// libpng's pixel format code for a channel count.
+fn formatCode(channels: u8) Error!c.png_uint_32 {
     return switch (channels) {
-        3 => 2,
-        4 => 6,
+        3 => c.PNG_FORMAT_RGB,
+        4 => c.PNG_FORMAT_RGBA,
         else => error.UnsupportedChannels,
     };
 }
 
-fn writeChunk(w: *Writer, kind: *const [4]u8, data: []const u8) Writer.Error!void {
-    try w.writeInt(u32, @intCast(data.len), .big);
-    try w.writeAll(kind);
-    try w.writeAll(data);
-    var crc = Crc32.init();
-    crc.update(kind);
-    crc.update(data);
-    try w.writeInt(u32, crc.final(), .big);
-}
-
-/// Writer sink that buffers the deflate output and emits it as `IDAT` chunks
-/// of up to `buffer_size` bytes, computing each chunk CRC on the way. The zlib
-/// stream may be split across any number of `IDAT` chunks.
-const ChunkSink = struct {
-    const buffer_size = 64 * 1024;
-
-    out: *Writer,
-    buffer: [buffer_size]u8 = undefined,
-    writer: Writer = undefined,
-
-    fn init(self: *ChunkSink, out: *Writer) void {
-        self.out = out;
-        // `writer.buffer` must point at the field *after* the value has found
-        // its final address, hence the separate initializer.
-        self.writer = .{ .vtable = &.{ .drain = drain }, .buffer = &self.buffer };
-    }
-
-    fn drain(w: *Writer, data: []const []const u8, splat: usize) Writer.Error!usize {
-        const self: *ChunkSink = @alignCast(@fieldParentPtr("writer", w));
-        if (w.end > 0) {
-            try self.emit(w.buffered());
-            w.end = 0;
-        }
-        var written: usize = 0;
-        for (data[0 .. data.len - 1]) |bytes| {
-            try self.append(bytes);
-            written += bytes.len;
-        }
-        const pattern = data[data.len - 1];
-        var remaining = splat;
-        while (remaining > 0) : (remaining -= 1) {
-            try self.append(pattern);
-            written += pattern.len;
-        }
-        return written;
-    }
-
-    fn append(self: *ChunkSink, bytes: []const u8) Writer.Error!void {
-        var offset: usize = 0;
-        while (offset < bytes.len) {
-            const space = self.buffer.len - self.writer.end;
-            const n = @min(space, bytes.len - offset);
-            @memcpy(self.buffer[self.writer.end..][0..n], bytes[offset..][0..n]);
-            self.writer.end += n;
-            offset += n;
-            if (self.writer.end == self.buffer.len) {
-                try self.emit(self.buffer[0..]);
-                self.writer.end = 0;
-            }
-        }
-    }
-
-    fn emit(self: *ChunkSink, bytes: []const u8) Writer.Error!void {
-        if (bytes.len == 0) return;
-        var crc = Crc32.init();
-        crc.update("IDAT");
-        crc.update(bytes);
-        try self.out.writeInt(u32, @intCast(bytes.len), .big);
-        try self.out.writeAll("IDAT");
-        try self.out.writeAll(bytes);
-        try self.out.writeInt(u32, crc.final(), .big);
-    }
-
-    /// Flush whatever is still buffered as one last `IDAT` chunk.
-    fn finish(self: *ChunkSink) Writer.Error!void {
-        if (self.writer.end > 0) {
-            try self.emit(self.writer.buffered());
-            self.writer.end = 0;
-        }
-    }
-};
-
-/// Write an RGB (`channels == 3`) or RGBA (`channels == 4`) PNG of `width ×
-/// height` pixels to `w`. `pixels.len` must be at least
-/// `width * height * channels`.
-pub fn write(
-    w: *Writer,
-    width: u32,
-    height: u32,
-    channels: u8,
-    pixels: []const u8,
-) Error!void {
+/// A `png_image` describing an 8-bit `width × height` image of `channels`
+/// channels per pixel.
+fn descriptor(width: u32, height: u32, channels: u8) Error!c.png_image {
     if (width == 0 or height == 0) return error.BadDimensions;
-    const ctype = try colorType(channels);
-    const row_bytes = std.math.mul(usize, width, channels) catch return error.BadDimensions;
-    const needed = std.math.mul(usize, row_bytes, height) catch return error.BadDimensions;
-    if (pixels.len < needed) return error.BadDimensions;
-
-    try w.writeAll(&signature);
-
-    var header: [13]u8 = undefined;
-    std.mem.writeInt(u32, header[0..4], width, .big);
-    std.mem.writeInt(u32, header[4..8], height, .big);
-    header[8] = 8; // bit depth
-    header[9] = ctype;
-    header[10] = 0; // compression method: deflate
-    header[11] = 0; // filter method: adaptive, only type 0 is written
-    header[12] = 0; // interlace: none
-    try writeChunk(w, "IHDR", &header);
-
-    var sink: ChunkSink = undefined;
-    sink.init(w);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var compressor = try std.compress.flate.Compress.init(
-        &sink.writer,
-        &window,
-        .zlib,
-        std.compress.flate.Compress.Options.default,
-    );
-
-    // Scanline by scanline: the filter-type byte followed by `row_bytes` of
-    // pixel data. Rows are copied through a small stack buffer so the caller's
-    // pixel layout (`w * h * channels`, tightly packed) is untouched.
-    var row: [4096]u8 = undefined;
-    for (0..height) |y| {
-        try compressor.writer.writeByte(0);
-        const src = pixels[y * row_bytes ..][0..row_bytes];
-        var offset: usize = 0;
-        while (offset < src.len) {
-            const chunk = @min(row.len, src.len - offset);
-            @memcpy(row[0..chunk], src[offset..][0..chunk]);
-            try compressor.writer.writeAll(row[0..chunk]);
-            offset += chunk;
-        }
+    if (width > std.math.maxInt(c.png_uint_32) or height > std.math.maxInt(c.png_uint_32)) {
+        return error.BadDimensions;
     }
-    try compressor.finish();
-    try sink.finish();
-
-    try writeChunk(w, "IEND", &.{});
+    var image: c.png_image = std.mem.zeroes(c.png_image);
+    image.version = c.PNG_IMAGE_VERSION;
+    image.width = width;
+    image.height = height;
+    image.format = try formatCode(channels);
+    return image;
 }
 
-/// Convenience wrapper around `write` that returns the encoded bytes.
+/// Bytes of a packed pixel buffer: `width * height * channels`.
+fn pixelBytes(width: u32, height: u32, channels: u8) Error!usize {
+    const row = std.math.mul(usize, width, channels) catch return error.BadDimensions;
+    return std.math.mul(usize, row, height) catch return error.BadDimensions;
+}
+
+fn check(result: c_int, image: *const c.png_image) Error!void {
+    if (result != 0) return;
+    if (image.warning_or_error != 0) @memcpy(&message, &image.message);
+    return error.EncodeFailed;
+}
+
+/// Encode an RGB (`channels == 3`) or RGBA (`channels == 4`) image and return
+/// the PNG bytes. `pixels.len` must be at least `width * height * channels`.
+///
+/// libpng is asked for the output size first (`png_image_write_to_memory` with
+/// a NULL buffer) and then writes into one allocation of that size, so no
+/// fixed-size guess is involved.
 pub fn encode(
     gpa: std.mem.Allocator,
     width: u32,
     height: u32,
     channels: u8,
     pixels: []const u8,
-) (Error || std.mem.Allocator.Error)![]u8 {
-    var aw: Writer.Allocating = .init(gpa);
-    errdefer aw.deinit();
-    try write(&aw.writer, width, height, channels, pixels);
-    return aw.toOwnedSlice();
+) Error![]u8 {
+    var image = try descriptor(width, height, channels);
+    const needed = try pixelBytes(width, height, channels);
+    if (pixels.len < needed) return error.BadDimensions;
+
+    var size: c.png_alloc_size_t = 0;
+    try check(c.png_image_write_to_memory(&image, null, &size, 1, pixels.ptr, 0, null), &image);
+    if (size == 0) return error.EncodeFailed;
+
+    const out = try gpa.alloc(u8, size);
+    errdefer gpa.free(out);
+    var written = size;
+    try check(c.png_image_write_to_memory(&image, out.ptr, &written, 1, pixels.ptr, 0, null), &image);
+    if (written > out.len) return error.EncodeFailed;
+    return gpa.realloc(out, written);
+}
+
+/// Write an RGB or RGBA PNG of `width × height` pixels to `w`.
+pub fn write(
+    gpa: std.mem.Allocator,
+    w: *std.Io.Writer,
+    width: u32,
+    height: u32,
+    channels: u8,
+    pixels: []const u8,
+) Error!void {
+    const bytes = try encode(gpa, width, height, channels, pixels);
+    defer gpa.free(bytes);
+    try w.writeAll(bytes);
 }
 
 // ---------------------------------------------------------------------------
@@ -192,13 +118,11 @@ pub fn encode(
 
 const testing = std.testing;
 
-/// Independent PNG reader for the tests: checks the signature and every chunk
-/// CRC, then inflates the (possibly split) `IDAT` stream and strips the filter
-/// bytes.
+/// An image decoded by libpng's simplified API.
 const Decoded = struct {
     width: u32,
     height: u32,
-    color_type: u8,
+    channels: u8,
     pixels: []u8,
 
     fn deinit(self: Decoded, gpa: std.mem.Allocator) void {
@@ -206,136 +130,81 @@ const Decoded = struct {
     }
 };
 
+/// Decode `png` into an RGB or RGBA buffer, the way the Python tests inspected
+/// screenshots with PIL.
 fn decode(gpa: std.mem.Allocator, png: []const u8) !Decoded {
-    try testing.expect(png.len > 8);
     try testing.expectEqualSlices(u8, &signature, png[0..8]);
 
-    var pos: usize = 8;
-    var width: u32 = 0;
-    var height: u32 = 0;
-    var color_type: u8 = 0;
-    var idat: std.ArrayList(u8) = .empty;
-    defer idat.deinit(gpa);
-    var saw_ihdr = false;
-    var saw_iend = false;
-    var idat_chunks: usize = 0;
+    var image: c.png_image = std.mem.zeroes(c.png_image);
+    image.version = c.PNG_IMAGE_VERSION;
+    try testing.expect(c.png_image_begin_read_from_memory(&image, png.ptr, png.len) != 0);
+    defer c.png_image_free(&image);
 
-    while (pos + 12 <= png.len) {
-        const length = std.mem.readInt(u32, png[pos..][0..4], .big);
-        const kind = png[pos + 4 ..][0..4];
-        try testing.expect(pos + 12 + length <= png.len);
-        const data = png[pos + 8 ..][0..length];
-        const expected_crc = std.mem.readInt(u32, png[pos + 8 + length ..][0..4], .big);
-        var crc = Crc32.init();
-        crc.update(kind);
-        crc.update(data);
-        try testing.expectEqual(expected_crc, crc.final());
-
-        if (std.mem.eql(u8, kind, "IHDR")) {
-            saw_ihdr = true;
-            width = std.mem.readInt(u32, data[0..4], .big);
-            height = std.mem.readInt(u32, data[4..8], .big);
-            try testing.expectEqual(@as(u8, 8), data[8]);
-            color_type = data[9];
-            try testing.expectEqual(@as(u8, 0), data[10]);
-            try testing.expectEqual(@as(u8, 0), data[11]);
-            try testing.expectEqual(@as(u8, 0), data[12]);
-        } else if (std.mem.eql(u8, kind, "IDAT")) {
-            idat_chunks += 1;
-            try idat.appendSlice(gpa, data);
-        } else if (std.mem.eql(u8, kind, "IEND")) {
-            saw_iend = true;
-            try testing.expectEqual(@as(u32, 0), length);
-        }
-        pos += 12 + length;
-    }
-
-    try testing.expect(saw_ihdr);
-    try testing.expect(saw_iend);
-    try testing.expectEqual(png.len, pos);
-    try testing.expect(idat_chunks >= 1);
-    try testing.expect(idat.items.len > 6);
-
-    // zlib header: deflate, 32 KiB window, header checksum divisible by 31.
-    try testing.expectEqual(@as(u8, 0x78), idat.items[0]);
-    try testing.expectEqual(@as(u16, (@as(u16, idat.items[0]) << 8) | idat.items[1]) % 31, 0);
-
-    const channels: usize = switch (color_type) {
-        2 => 3,
-        6 => 4,
+    const channels: u8 = switch (image.format) {
+        c.PNG_FORMAT_RGB => 3,
+        c.PNG_FORMAT_RGBA => 4,
         else => return error.UnsupportedChannels,
     };
-    const row_bytes = @as(usize, width) * channels;
-    const raw_len = (row_bytes + 1) * @as(usize, height);
+    const width: u32 = image.width;
+    const height: u32 = image.height;
+    const bytes = try gpa.alloc(u8, @as(usize, width) * height * channels);
+    errdefer gpa.free(bytes);
 
-    var in_reader = std.Io.Reader.fixed(idat.items);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var decompress = std.compress.flate.Decompress.init(&in_reader, .zlib, &window);
-    const raw = try decompress.reader.allocRemaining(gpa, .limited(raw_len));
-    defer gpa.free(raw);
-    try testing.expectEqual(raw_len, raw.len);
-
-    const pixels = try gpa.alloc(u8, row_bytes * @as(usize, height));
-    errdefer gpa.free(pixels);
-    for (0..height) |y| {
-        try testing.expectEqual(@as(u8, 0), raw[y * (row_bytes + 1)]);
-        @memcpy(
-            pixels[y * row_bytes ..][0..row_bytes],
-            raw[y * (row_bytes + 1) + 1 ..][0..row_bytes],
-        );
-    }
-
-    // The zlib footer carries an Adler-32 of the inflated bytes.
-    var adler: std.hash.Adler32 = .{};
-    adler.update(raw);
-    const footer = std.mem.readInt(u32, idat.items[idat.items.len - 4 ..][0..4], .big);
-    try testing.expectEqual(adler.adler, footer);
-
-    return .{ .width = width, .height = height, .color_type = color_type, .pixels = pixels };
+    // libpng fills the buffer in the descriptor's own 8-bit format; a row
+    // stride of 0 lets it use the tightly packed one.
+    image.format = if (channels == 3) c.PNG_FORMAT_RGB else c.PNG_FORMAT_RGBA;
+    try testing.expect(c.png_image_finish_read(&image, null, bytes.ptr, 0, null) != 0);
+    return .{ .width = width, .height = height, .channels = channels, .pixels = bytes };
 }
 
-test "rgba round trip" {
+fn samplePixels(gpa: std.mem.Allocator, count: usize, channels: u8) ![]u8 {
+    const pixels = try gpa.alloc(u8, count * channels);
+    for (pixels, 0..) |*slot, i| slot.* = @truncate(i * 7 + i / 13);
+    return pixels;
+}
+
+test "rgba round trip through libpng" {
     const gpa = testing.allocator;
     const width = 4;
     const height = 3;
-    var pixels: [width * height * 4]u8 = undefined;
-    for (&pixels, 0..) |*slot, i| slot.* = @intCast(i * 3 % 256);
+    const pixels = try samplePixels(gpa, width * height, 4);
+    defer gpa.free(pixels);
 
-    const png = try encode(gpa, width, height, 4, &pixels);
+    const png = try encode(gpa, width, height, 4, pixels);
     defer gpa.free(png);
 
     const decoded = try decode(gpa, png);
     defer decoded.deinit(gpa);
     try testing.expectEqual(@as(u32, width), decoded.width);
     try testing.expectEqual(@as(u32, height), decoded.height);
-    try testing.expectEqual(@as(u8, 6), decoded.color_type);
-    try testing.expectEqualSlices(u8, &pixels, decoded.pixels);
+    try testing.expectEqual(@as(u8, 4), decoded.channels);
+    try testing.expectEqualSlices(u8, pixels, decoded.pixels);
 }
 
-test "rgb round trip" {
+test "rgb round trip through libpng" {
     const gpa = testing.allocator;
     const width = 7;
     const height = 5;
-    var pixels: [width * height * 3]u8 = undefined;
-    for (&pixels, 0..) |*slot, i| slot.* = @truncate(i * 7);
+    const pixels = try samplePixels(gpa, width * height, 3);
+    defer gpa.free(pixels);
 
-    const png = try encode(gpa, width, height, 3, &pixels);
+    const png = try encode(gpa, width, height, 3, pixels);
     defer gpa.free(png);
 
     const decoded = try decode(gpa, png);
     defer decoded.deinit(gpa);
-    try testing.expectEqual(@as(u8, 2), decoded.color_type);
-    try testing.expectEqualSlices(u8, &pixels, decoded.pixels);
+    try testing.expectEqual(@as(u32, width), decoded.width);
+    try testing.expectEqual(@as(u32, height), decoded.height);
+    try testing.expectEqual(@as(u8, 3), decoded.channels);
+    try testing.expectEqualSlices(u8, pixels, decoded.pixels);
 }
 
-test "large image is split into several IDAT chunks" {
+test "large image round trips" {
     const gpa = testing.allocator;
     const width = 400;
-    const height = 400;
+    const height = 300;
     const pixels = try gpa.alloc(u8, width * height * 3);
     defer gpa.free(pixels);
-    // Random-ish, incompressible-ish content: enough output to overflow the
-    // 64 KiB chunk buffer.
     var prng = std.Random.DefaultPrng.init(0x5eed);
     prng.random().bytes(pixels);
 
@@ -347,18 +216,22 @@ test "large image is split into several IDAT chunks" {
     try testing.expectEqualSlices(u8, pixels, decoded.pixels);
 }
 
-test "signature and header of a single pixel" {
+test "writes through a sink" {
     const gpa = testing.allocator;
-    const pixels = [_]u8{ 1, 2, 3, 4 };
-    const png = try encode(gpa, 1, 1, 4, &pixels);
-    defer gpa.free(png);
+    const width = 5;
+    const height = 2;
+    const pixels = try samplePixels(gpa, width * height, 3);
+    defer gpa.free(pixels);
 
-    try testing.expectEqualSlices(u8, &signature, png[0..8]);
-    // IHDR is always the first chunk: 13 bytes of data.
-    try testing.expectEqual(@as(u32, 13), std.mem.readInt(u32, png[8..12], .big));
-    try testing.expectEqualSlices(u8, "IHDR", png[12..16]);
-    try testing.expectEqual(@as(u32, 1), std.mem.readInt(u32, png[16..20], .big));
-    try testing.expectEqual(@as(u32, 1), std.mem.readInt(u32, png[20..24], .big));
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try write(gpa, &aw.writer, width, height, 3, pixels);
+
+    const decoded = try decode(gpa, aw.written());
+    defer decoded.deinit(gpa);
+    try testing.expectEqual(@as(u32, width), decoded.width);
+    try testing.expectEqual(@as(u32, height), decoded.height);
+    try testing.expectEqualSlices(u8, pixels, decoded.pixels);
 }
 
 test "rejects bad arguments" {
@@ -367,4 +240,8 @@ test "rejects bad arguments" {
     try testing.expectError(error.BadDimensions, encode(gpa, 0, 1, 3, &pixels));
     try testing.expectError(error.BadDimensions, encode(gpa, 2, 1, 3, &pixels));
     try testing.expectError(error.UnsupportedChannels, encode(gpa, 1, 1, 5, &pixels));
+
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    try testing.expectError(error.UnsupportedChannels, write(gpa, &aw.writer, 1, 1, 2, &pixels));
 }

@@ -364,7 +364,8 @@ test "spectrogram column of the sample's sine peaks at 1 kHz" {
     defer gpa.free(mono);
     try spectrogram.toMono(source.sample_format, source.channel_count, raw, mono);
 
-    var workspace = spectrogram.Workspace.init();
+    var workspace = try spectrogram.Workspace.init();
+    defer workspace.deinit();
     const column = try spectrogram.column(&workspace, mono, 100);
 
     const expected_bin: usize = @intFromFloat(@round(1000.0 *

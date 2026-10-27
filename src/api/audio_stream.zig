@@ -334,7 +334,7 @@ pub const AudioStream = struct {
                 else
                     @intFromFloat(@trunc(scaled_value));
             }
-            try fmt.wav.write(w, props.sample_rate, channels, scaled);
+            try fmt.wav.write(self.gpa, w, props.sample_rate, channels, scaled);
             return;
         }
 
@@ -343,6 +343,7 @@ pub const AudioStream = struct {
         defer self.gpa.free(raw);
         const written = try self.getSamplesRaw(range.start, range.count, raw);
         try fmt.wav.writeRaw(
+            self.gpa,
             w,
             props.sample_rate,
             channels,

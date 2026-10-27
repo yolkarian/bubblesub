@@ -171,15 +171,19 @@ pub fn toMono(
     }
 }
 
-/// Scratch buffers reused across columns (the Python worker keeps
-/// `self._input`/`self._output` alive for the same reason).
+/// The reusable FFT plan of one spectrogram worker — FFTW's own input and
+/// output arrays, kept alive across columns exactly like the Python worker's
+/// `self._input`/`self._output`/`self._fftw`.
 pub const Workspace = struct {
-    input: [window_size]f64 = @splat(0),
-    scratch: [window_size]fft.Complex = @splat(.{}),
-    bins: [column_height]fft.Complex = @splat(.{}),
+    plan: fft.R2C,
 
-    pub fn init() Workspace {
-        return .{};
+    /// Plans the `window_size`-sample real-to-complex transform once.
+    pub fn init() fft.Error!Workspace {
+        return .{ .plan = try fft.R2C.init(window_size) };
+    }
+
+    pub fn deinit(self: *Workspace) void {
+        self.plan.deinit();
     }
 };
 
@@ -217,17 +221,18 @@ pub fn columnWithStaleTail(
     zero_pad: bool,
 ) Error![column_height]u8 {
     const count = @min(mono.len, window_size);
-    if (zero_pad) @memset(workspace.input[count..], 0);
-    for (workspace.input[0..count], mono[0..count]) |*dst, sample| dst.* = sample;
+    const input = workspace.plan.inputSamples();
+    if (zero_pad) @memset(input[count..], 0);
+    for (input[0..count], mono[0..count]) |*dst, sample| dst.* = sample;
 
-    try fft.rfft(&workspace.input, &workspace.bins, &workspace.scratch);
+    workspace.plan.execute();
 
     const scale = scaleFactor();
     const gain = volumeScale(volume_percent);
 
     var out: [column_height]u8 = undefined;
     for (0..column_height) |i| {
-        const magnitude = fft.Complex.magnitude(workspace.bins[i]);
+        const magnitude = workspace.plan.bins()[i].magnitude();
         var value = log10(magnitude * scale + 1.0) * gain;
         if (!(value > 0)) value = 0; // also maps NaN/-inf to 0
         const clipped = @min(value, 255.0);
@@ -399,14 +404,16 @@ test "toMono averages channels and normalizes like python" {
 }
 
 test "column of silence is all zero" {
-    var workspace = Workspace.init();
+    var workspace = try Workspace.init();
+    defer workspace.deinit();
     var mono: [100]f32 = @splat(0);
     const col = try column(&workspace, &mono, 100);
     for (col) |value| try testing.expectEqual(@as(u8, 0), value);
 }
 
 test "column of a pure sine peaks at the expected bin" {
-    var workspace = Workspace.init();
+    var workspace = try Workspace.init();
+    defer workspace.deinit();
 
     const sample_rate: f64 = 44100;
     // A frequency that lands exactly on a bin, so the window holds a whole
@@ -436,7 +443,8 @@ test "column of a pure sine peaks at the expected bin" {
 }
 
 test "column clips at 255" {
-    var workspace = Workspace.init();
+    var workspace = try Workspace.init();
+    defer workspace.deinit();
     var mono: [window_size]f32 = undefined;
     for (&mono, 0..) |*slot, i| {
         slot.* = if (i % 2 == 0) 1.0 else -1.0;
@@ -451,7 +459,8 @@ test "column clips at 255" {
 }
 
 test "stale tail influences a short block" {
-    var workspace = Workspace.init();
+    var workspace = try Workspace.init();
+    defer workspace.deinit();
     var loud: [window_size]f32 = undefined;
     for (&loud, 0..) |*slot, i| {
         slot.* = @floatCast(@sin(2.0 * std.math.pi * 441.0 *

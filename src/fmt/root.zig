@@ -1,5 +1,6 @@
 //! Format parsers/serializers: the ASS subtitle format (`ass/`) and the WAV
-//! writer (`wav.zig`), mirroring the Python package layout.
+//! writer (`wav.zig`, backed by libsndfile), mirroring the Python package
+//! layout.
 
 const std = @import("std");
 
