@@ -15,8 +15,10 @@ pub const Error = std.Io.Writer.Error || error{
     UnsupportedChannels,
     /// A dimension is zero or the pixel buffer is too small.
     BadDimensions,
-    /// libpng refused to encode the image; see [`lastError`].
+    /// libpng refused to encode or decode the image; see [`lastError`].
     EncodeFailed,
+    /// The buffer does not start with the PNG signature.
+    NotPng,
     OutOfMemory,
 };
 
@@ -98,6 +100,48 @@ pub fn encode(
     return gpa.realloc(out, written);
 }
 
+/// An image decoded by libpng's simplified API (`png_image_begin_read_from_*`
+/// + `png_image_finish_read`): the pixel data of a PNG file as an RGB
+/// (`channels == 3`) or RGBA (`channels == 4`) buffer.
+pub const Decoded = struct {
+    width: u32,
+    height: u32,
+    channels: u8,
+    pixels: []u8,
+
+    pub fn deinit(self: Decoded, gpa: std.mem.Allocator) void {
+        gpa.free(self.pixels);
+    }
+};
+
+/// Decode a PNG file into an RGB or RGBA buffer.
+pub fn decode(gpa: std.mem.Allocator, png: []const u8) Error!Decoded {
+    if (png.len < signature.len or !std.mem.eql(u8, &signature, png[0..signature.len])) {
+        return error.NotPng;
+    }
+
+    var image: c.png_image = std.mem.zeroes(c.png_image);
+    image.version = c.PNG_IMAGE_VERSION;
+    try check(c.png_image_begin_read_from_memory(&image, png.ptr, png.len), &image);
+    defer c.png_image_free(&image);
+
+    const channels: u8 = switch (image.format) {
+        c.PNG_FORMAT_RGB => 3,
+        c.PNG_FORMAT_RGBA => 4,
+        else => return error.UnsupportedChannels,
+    };
+    const width: u32 = image.width;
+    const height: u32 = image.height;
+    const bytes = try gpa.alloc(u8, try pixelBytes(width, height, channels));
+    errdefer gpa.free(bytes);
+
+    // libpng fills the buffer in the descriptor's own 8-bit format; a row
+    // stride of 0 lets it use the tightly packed one.
+    image.format = if (channels == 3) c.PNG_FORMAT_RGB else c.PNG_FORMAT_RGBA;
+    try check(c.png_image_finish_read(&image, null, bytes.ptr, 0, null), &image);
+    return .{ .width = width, .height = height, .channels = channels, .pixels = bytes };
+}
+
 /// Write an RGB or RGBA PNG of `width × height` pixels to `w`.
 pub fn write(
     gpa: std.mem.Allocator,
@@ -117,45 +161,6 @@ pub fn write(
 // ---------------------------------------------------------------------------
 
 const testing = std.testing;
-
-/// An image decoded by libpng's simplified API.
-const Decoded = struct {
-    width: u32,
-    height: u32,
-    channels: u8,
-    pixels: []u8,
-
-    fn deinit(self: Decoded, gpa: std.mem.Allocator) void {
-        gpa.free(self.pixels);
-    }
-};
-
-/// Decode `png` into an RGB or RGBA buffer, the way the Python tests inspected
-/// screenshots with PIL.
-fn decode(gpa: std.mem.Allocator, png: []const u8) !Decoded {
-    try testing.expectEqualSlices(u8, &signature, png[0..8]);
-
-    var image: c.png_image = std.mem.zeroes(c.png_image);
-    image.version = c.PNG_IMAGE_VERSION;
-    try testing.expect(c.png_image_begin_read_from_memory(&image, png.ptr, png.len) != 0);
-    defer c.png_image_free(&image);
-
-    const channels: u8 = switch (image.format) {
-        c.PNG_FORMAT_RGB => 3,
-        c.PNG_FORMAT_RGBA => 4,
-        else => return error.UnsupportedChannels,
-    };
-    const width: u32 = image.width;
-    const height: u32 = image.height;
-    const bytes = try gpa.alloc(u8, @as(usize, width) * height * channels);
-    errdefer gpa.free(bytes);
-
-    // libpng fills the buffer in the descriptor's own 8-bit format; a row
-    // stride of 0 lets it use the tightly packed one.
-    image.format = if (channels == 3) c.PNG_FORMAT_RGB else c.PNG_FORMAT_RGBA;
-    try testing.expect(c.png_image_finish_read(&image, null, bytes.ptr, 0, null) != 0);
-    return .{ .width = width, .height = height, .channels = channels, .pixels = bytes };
-}
 
 fn samplePixels(gpa: std.mem.Allocator, count: usize, channels: u8) ![]u8 {
     const pixels = try gpa.alloc(u8, count * channels);

@@ -591,3 +591,56 @@ test "widening stretches the subtitle horizontally" {
     }
     try testing.expect(wide_columns > narrow_columns);
 }
+
+test "a bottom centred event paints opaque pixels near the bottom" {
+    // The reporter's file: PlayRes 640x360 rendered into a 640x480 frame, a
+    // white event with a dark outline at the bottom centre.
+    const ass =
+        "[Script Info]\n" ++
+        "ScriptType: v4.00+\n" ++
+        "PlayResX: 640\n" ++
+        "PlayResY: 360\n" ++
+        "\n" ++
+        "[V4+ Styles]\n" ++
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n" ++
+        "Style: Default,DejaVu Sans,40,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,10,10,20,1\n" ++
+        "\n" ++
+        "[Events]\n" ++
+        "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text\n" ++
+        "Dialogue: 0,0:00:00.50,0:00:01.20,Default,Bob,0,0,0,,Second line\n";
+
+    var renderer = try AssRenderer.init(testing.allocator);
+    defer renderer.deinit();
+    try renderer.setSource(ass, 640, 480);
+
+    const width: u32 = 640;
+    const height: u32 = 480;
+    const pixels = try testing.allocator.alloc(u8, width * height * 4);
+    defer testing.allocator.free(pixels);
+
+    try renderer.render(700, 1.0, pixels, width, height);
+
+    // `ASS_Image` bitmaps are premultiplied: a covered pixel has alpha and a
+    // colour at most as bright as that alpha, and the painted pixels sit in
+    // the lower half (alignment 2, MarginV 20 at PlayResY 360).
+    var covered: usize = 0;
+    var bottom_half: usize = 0;
+    for (0..height) |y| {
+        for (0..width) |x| {
+            const offset = (y * width + x) * 4;
+            const alpha = pixels[offset + 3];
+            if (alpha == 0) continue;
+            covered += 1;
+            if (y >= height / 2) bottom_half += 1;
+            try testing.expect(pixels[offset + 0] <= alpha);
+            try testing.expect(pixels[offset + 1] <= alpha);
+            try testing.expect(pixels[offset + 2] <= alpha);
+        }
+    }
+    try testing.expect(covered > 1000);
+    try testing.expect(bottom_half * 100 >= covered * 99);
+
+    // 700 ms is inside the event; before it nothing is painted.
+    try renderer.render(0, 1.0, pixels, width, height);
+    try testing.expect(std.mem.allEqual(u8, pixels, 0));
+}

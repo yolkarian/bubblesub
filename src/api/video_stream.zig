@@ -432,7 +432,7 @@ pub const VideoStream = struct {
 
         const composited = try self.gpa.alloc(u8, pixel_count * 3);
         defer self.gpa.free(composited);
-        try compositeSubtitles(self.gpa, frame, subs, composited);
+        try compositeSubtitles(self.gpa, grab_width, grab_height, frame, subs, composited);
 
         try writePng(self.gpa, self.ctx.io, path, grab_width, grab_height, composited);
     }
@@ -589,19 +589,23 @@ fn indexOfScalar(items: []const i64, value: i64) ?usize {
 /// are copied out afterwards.
 fn compositeSubtitles(
     gpa: Allocator,
+    width: u32,
+    height: u32,
     frame: []const u8,
     subs_rgba: []const u8,
     out: []u8,
 ) !void {
+    const pixels = @as(usize, width) * height;
     std.debug.assert(frame.len == out.len);
-    std.debug.assert(subs_rgba.len == out.len / 3 * 4);
+    std.debug.assert(frame.len == pixels * 3);
+    std.debug.assert(subs_rgba.len == pixels * 4);
+    if (width == 0 or height == 0) return;
 
-    const pixels = out.len / 3;
-    const row_bytes = std.math.mul(usize, pixels, 4) catch return error.OutOfMemory;
-    const width = row_bytes / 4;
-    const height = pixels / width;
+    // One pixel is four bytes; the buffer holds `height` rows of them.
+    const stride = @as(usize, width) * 4;
+    const byte_count = pixels * 4;
 
-    const staged = try gpa.alloc(u8, row_bytes);
+    const staged = try gpa.alloc(u8, byte_count);
     defer gpa.free(staged);
     for (0..pixels) |i| {
         staged[i * 4 + 0] = frame[i * 3 + 0];
@@ -615,7 +619,7 @@ fn compositeSubtitles(
         @intCast(width),
         @intCast(height),
         @ptrCast(@alignCast(staged.ptr)),
-        @intCast(row_bytes),
+        @intCast(stride),
     ) orelse return error.OutOfMemory;
     defer _ = pixman.pixman_image_unref(dest);
 
@@ -624,7 +628,7 @@ fn compositeSubtitles(
         @intCast(width),
         @intCast(height),
         @ptrCast(@alignCast(@constCast(subs_rgba.ptr))),
-        @intCast(row_bytes),
+        @intCast(stride),
     ) orelse return error.OutOfMemory;
     defer _ = pixman.pixman_image_unref(source);
 
@@ -1245,9 +1249,9 @@ test "compositeSubtitles blends with the subtitle alpha" {
     const gpa = testing.allocator;
     // A 3x2 frame and an RGBA subtitle layer with varying coverage: fully
     // transparent, half transparent, fully opaque, and premultiplied colours.
-    const width: usize = 3;
-    const height: usize = 2;
-    const pixels = width * height;
+    const width: u32 = 3;
+    const height: u32 = 2;
+    const pixels: usize = @as(usize, width) * height;
     const frame = try gpa.alloc(u8, pixels * 3);
     defer gpa.free(frame);
     const subs = try gpa.alloc(u8, pixels * 4);
@@ -1265,7 +1269,7 @@ test "compositeSubtitles blends with the subtitle alpha" {
         subs[i * 4 + 3] = @intCast(alpha);
     }
 
-    try compositeSubtitles(gpa, frame, subs, out);
+    try compositeSubtitles(gpa, width, height, frame, subs, out);
 
     for (0..pixels) |i| {
         const alpha: u32 = subs[i * 4 + 3];
@@ -1283,7 +1287,7 @@ test "compositeSubtitles blends with the subtitle alpha" {
     // A fully transparent layer leaves the frame untouched; a fully opaque one
     // replaces it.
     @memset(subs, 0);
-    try compositeSubtitles(gpa, frame, subs, out);
+    try compositeSubtitles(gpa, width, height, frame, subs, out);
     try testing.expectEqualSlices(u8, frame, out);
     for (0..pixels) |i| {
         subs[i * 4 + 0] = 11;
@@ -1291,10 +1295,82 @@ test "compositeSubtitles blends with the subtitle alpha" {
         subs[i * 4 + 2] = 33;
         subs[i * 4 + 3] = 255;
     }
-    try compositeSubtitles(gpa, frame, subs, out);
+    try compositeSubtitles(gpa, width, height, frame, subs, out);
     for (0..pixels) |i| {
         try testing.expectEqual(@as(u8, 11), out[i * 3 + 0]);
         try testing.expectEqual(@as(u8, 22), out[i * 3 + 1]);
         try testing.expectEqual(@as(u8, 33), out[i * 3 + 2]);
     }
+}
+
+test "screenshot burns the subtitle into the frame" {
+    // The reporter's ASS file: PlayRes 640x360 over a 64x48 sample, a bottom
+    // aligned white event with a dark outline, screenshotted at 640x480.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try writeSample(tmp.dir, testing.allocator);
+    defer testing.allocator.free(path);
+    const dir = try dirPath(tmp.dir, testing.allocator);
+    defer testing.allocator.free(dir);
+    const plain = try std.fs.path.join(testing.allocator, &.{ dir, "plain.png" });
+    defer testing.allocator.free(plain);
+    const burnt = try std.fs.path.join(testing.allocator, &.{ dir, "burnt.png" });
+    defer testing.allocator.free(burnt);
+
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    var events: LoadEvents = .{};
+    const stream = try loadStream(&f, path, null, &events);
+    defer {
+        events.disconnect(stream);
+        stream.release();
+    }
+
+    try f.subs.restoreFromString(
+        \\[Script Info]
+        \\ScriptType: v4.00+
+        \\PlayResX: 640
+        \\PlayResY: 360
+        \\
+        \\[V4+ Styles]
+        \\Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+        \\Style: Default,DejaVu Sans,40,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,10,10,20,1
+        \\
+        \\[Events]
+        \\Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+        \\Dialogue: 0,0:00:00.50,0:00:01.20,Default,Bob,0,0,0,,Second line
+        \\
+    );
+
+    try stream.screenshot(700, plain, false, 640, null);
+    try stream.screenshot(700, burnt, true, 640, null);
+
+    const plain_png = try tmp.dir.readFileAlloc(testing.io, "plain.png", testing.allocator, .limited(1 << 24));
+    defer testing.allocator.free(plain_png);
+    const burnt_png = try tmp.dir.readFileAlloc(testing.io, "burnt.png", testing.allocator, .limited(1 << 24));
+    defer testing.allocator.free(burnt_png);
+
+    const plain_pixels = try media.png.decode(testing.allocator, plain_png);
+    defer plain_pixels.deinit(testing.allocator);
+    const burnt_pixels = try media.png.decode(testing.allocator, burnt_png);
+    defer burnt_pixels.deinit(testing.allocator);
+    try testing.expectEqual(plain_pixels.width, burnt_pixels.width);
+    try testing.expectEqual(plain_pixels.height, burnt_pixels.height);
+
+    // The subtitle sits in the bottom band; count near-white pixels there, the
+    // fill colour of the event.
+    const top = burnt_pixels.height / 2;
+    var near_white_plain: usize = 0;
+    var near_white_burnt: usize = 0;
+    for (top..burnt_pixels.height) |y| {
+        for (0..burnt_pixels.width) |x| {
+            const offset = (y * burnt_pixels.width + x) * 3;
+            const plain_rgb = plain_pixels.pixels[offset..][0..3];
+            const burnt_rgb = burnt_pixels.pixels[offset..][0..3];
+            if (plain_rgb[0] > 200 and plain_rgb[1] > 200 and plain_rgb[2] > 200) near_white_plain += 1;
+            if (burnt_rgb[0] > 200 and burnt_rgb[1] > 200 and burnt_rgb[2] > 200) near_white_burnt += 1;
+        }
+    }
+    try testing.expect(near_white_burnt > near_white_plain + 500);
 }
