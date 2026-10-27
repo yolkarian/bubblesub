@@ -73,7 +73,7 @@ pub const StatusBar = struct {
     }
 
     /// `StatusBar.targetWidget`.
-    pub fn targetWidget(self: *StatusBar, target: api.TargetWidget) ?gtk.Widget {
+    pub fn targetWidget(self: *StatusBar, target: api.TargetWidget) gtk.OptionalWidget {
         return switch (target) {
             .status => self.widget,
             .status_frame_label => self.video_frame_label,

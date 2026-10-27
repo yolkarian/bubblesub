@@ -138,7 +138,7 @@ fn onButtonClicked(_: ?*c.GtkButton, data: ?*anyopaque) callconv(.c) void {
 }
 
 /// Walks up to the window the widget lives in (`QWidget.window()`).
-fn gtkWindowOf(widget: gtk.Widget) ?gtk.Window {
+fn gtkWindowOf(widget: gtk.Widget) gtk.OptionalWidget {
     var current: ?*c.GtkWidget = widget;
     while (current) |node| {
         if (c.gtk_widget_get_root(node)) |root| {
@@ -211,7 +211,7 @@ const ColorDialogState = struct {
 };
 
 /// `QColorDialog.getColor`: modal colour selection; `null` when cancelled.
-pub fn chooseColor(gpa: Allocator, parent: ?gtk.Window, initial: fmt.ass.Color) ?fmt.ass.Color {
+pub fn chooseColor(gpa: Allocator, parent: gtk.OptionalWidget, initial: fmt.ass.Color) ?fmt.ass.Color {
     const dialog = c.gtk_color_dialog_new() orelse return null;
     defer c.g_object_unref(@ptrCast(dialog));
     c.gtk_color_dialog_set_title(dialog, "Select color");

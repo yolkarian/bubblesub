@@ -414,7 +414,7 @@ const VolumeControl = struct {
 const ModeButtons = struct {
     widget: gtk.Widget,
     reset_btn: gtk.Widget,
-    buttons: [7]?gtk.Widget = @splat(null),
+    buttons: [7]gtk.OptionalWidget = @splat(null),
     updating: bool = false,
 };
 
@@ -519,7 +519,7 @@ pub const Video = struct {
         return self.widget;
     }
 
-    pub fn targetWidget(self: *Self, target: api.TargetWidget) ?gtk.Widget {
+    pub fn targetWidget(self: *Self, target: api.TargetWidget) gtk.OptionalWidget {
         return switch (target) {
             .video_container => self.widget,
             .video_controller => self.controller,

@@ -73,7 +73,7 @@ const ButtonData = struct {
 /// button the user picked, null when the dialog was dismissed.
 pub fn messageBox(
     gpa: Allocator,
-    parent: ?gtk.Window,
+    parent: gtk.OptionalWidget,
     title: []const u8,
     text: []const u8,
     buttons: []const api.MessageButton,
@@ -150,7 +150,7 @@ const TimeDialogState = struct {
 /// `request.relative_checked`.
 pub fn timeJumpDialog(
     gpa: Allocator,
-    parent: ?gtk.Window,
+    parent: gtk.OptionalWidget,
     request: api.TimeJumpRequest,
     relative_label: []const u8,
     absolute_label: []const u8,
@@ -267,7 +267,7 @@ const NumberDialogState = struct {
 /// `ask_number`: a label and a bounded integer field. Null when cancelled.
 pub fn askNumber(
     gpa: Allocator,
-    parent: ?gtk.Window,
+    parent: gtk.OptionalWidget,
     title: []const u8,
     label_text: []const u8,
     min: i64,
@@ -328,7 +328,7 @@ fn onNumberOkClicked(_: ?*c.GObject, data: ?*anyopaque) callconv(.c) void {
 // ---------------------------------------------------------------------------
 
 /// Common window setup: transient for `parent`, modal, titled.
-fn setModalChrome(window: gtk.Window, parent: ?gtk.Window, title: []const u8) void {
+fn setModalChrome(window: gtk.Window, parent: gtk.OptionalWidget, title: []const u8) void {
     if (parent) |p| {
         c.gtk_window_set_transient_for(gtk.asWindow(window), gtk.asWindow(p));
         c.gtk_window_set_destroy_with_parent(gtk.asWindow(window), gtk.TRUE);

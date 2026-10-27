@@ -191,7 +191,7 @@ pub const Audio = struct {
 
     /// `Audio` is the widget of the `spectrogram` target (the view manager
     /// shows and hides it, and `focus-widget spectrogram` focuses it).
-    pub fn targetWidget(self: *Self, target: api.TargetWidget) ?gtk.Widget {
+    pub fn targetWidget(self: *Self, target: api.TargetWidget) gtk.OptionalWidget {
         return switch (target) {
             .spectrogram => self.root(),
             else => null,

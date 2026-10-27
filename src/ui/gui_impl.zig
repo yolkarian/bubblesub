@@ -54,7 +54,7 @@ pub const GuiImpl = struct {
         return @ptrCast(@alignCast(ctx));
     }
 
-    fn windowOf(app: *App) ?gtk.Window {
+    fn windowOf(app: *App) gtk.OptionalWidget {
         return app.windowPtr();
     }
 

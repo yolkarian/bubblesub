@@ -415,12 +415,11 @@ pub const MainWindow = struct {
     pub fn focusContext(self: *MainWindow) cfg.HotkeyContext {
         const focus = c.gtk_root_get_focus(@ptrCast(self.window));
         if (focus == null) return .global;
-        var current: ?gtk.Widget = @ptrCast(focus);
+        var current: gtk.OptionalWidget = @ptrCast(focus);
         while (current) |widget| {
             if (widget == self.subs_grid.root()) return .subtitles_grid;
             if (widget == self.audio.root()) return .spectrogram;
-            const parent = c.gtk_widget_get_parent(widget);
-            current = if (parent == null) null else @ptrCast(parent);
+            current = c.gtk_widget_get_parent(widget);
         }
         return .global;
     }

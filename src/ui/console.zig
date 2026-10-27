@@ -280,7 +280,7 @@ pub const Console = struct {
     }
 
     /// `Console.targetWidget` (names match `api.TargetWidget`).
-    pub fn targetWidget(self: *Console, target: api.TargetWidget) ?gtk.Widget {
+    pub fn targetWidget(self: *Console, target: api.TargetWidget) gtk.OptionalWidget {
         return switch (target) {
             .console_container => self.container,
             .console_window => self.view,

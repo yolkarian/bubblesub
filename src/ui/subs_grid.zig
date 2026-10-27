@@ -275,7 +275,7 @@ pub const SubsGrid = struct {
         return self.widget;
     }
 
-    pub fn targetWidget(self: *SubsGrid, target: api.TargetWidget) ?gtk.Widget {
+    pub fn targetWidget(self: *SubsGrid, target: api.TargetWidget) gtk.OptionalWidget {
         return switch (target) {
             .subtitles_grid => self.widget,
             else => null,

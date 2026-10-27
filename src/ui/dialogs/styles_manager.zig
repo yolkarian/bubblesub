@@ -1141,7 +1141,7 @@ const TextPromptState = struct {
 
 /// A modal one-line text prompt. `null` when cancelled; the result is owned by
 /// `gpa`.
-pub fn askText(gpa: Allocator, parent: ?gtk.Window, label: []const u8, initial: []const u8) ?[]u8 {
+pub fn askText(gpa: Allocator, parent: gtk.OptionalWidget, label: []const u8, initial: []const u8) ?[]u8 {
     const window = c.gtk_window_new();
     defer c.gtk_window_destroy(gtk.asWindow(window));
     if (parent) |p| {

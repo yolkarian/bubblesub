@@ -550,7 +550,7 @@ pub const Editor = struct {
         return self.widget;
     }
 
-    pub fn targetWidget(self: *Editor, target: api.TargetWidget) ?gtk.Widget {
+    pub fn targetWidget(self: *Editor, target: api.TargetWidget) gtk.OptionalWidget {
         return switch (target) {
             .text_editor => self.text_edit.edit.view,
             .note_editor => self.note_edit.edit.view,

@@ -52,7 +52,7 @@ pub const App = struct {
 
     /// Looks a target widget up among the panels (used by `show-widget`,
     /// `focus-widget` and the view manager). A missing panel yields null.
-    pub fn targetWidget(self: *App, target: api.TargetWidget) ?gtk.Widget {
+    pub fn targetWidget(self: *App, target: api.TargetWidget) gtk.OptionalWidget {
         const panels = self.panels orelse return null;
         if (panels.console.targetWidget(target)) |widget| return widget;
         if (panels.status_bar.targetWidget(target)) |widget| return widget;
@@ -64,14 +64,13 @@ pub const App = struct {
     }
 
     /// The window pointer as the modal helpers want it.
-    pub fn windowPtr(self: *App) ?gtk.Window {
-        const widget = self.window orelse return null;
-        return @ptrCast(widget);
+    pub fn windowPtr(self: *App) gtk.OptionalWidget {
+        return self.window;
     }
 };
 
 /// Adapter so `views.ViewManager` can look widgets up through an `App`.
-pub fn findWidgetForViews(ctx: *anyopaque, target: api.TargetWidget) ?gtk.Widget {
+pub fn findWidgetForViews(ctx: *anyopaque, target: api.TargetWidget) gtk.OptionalWidget {
     const app: *App = @ptrCast(@alignCast(ctx));
     return app.targetWidget(target);
 }

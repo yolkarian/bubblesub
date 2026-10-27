@@ -18,6 +18,11 @@ const util = @import("util");
 pub const Widget = [*c]c.GtkWidget;
 /// A GTK window, as a widget pointer (`gtk_window_new` returns a widget).
 pub const Window = [*c]c.GtkWidget;
+/// A widget (or window) that may be absent. Never spell it `?Widget`: an
+/// optional C pointer is a pointer-plus-flag pair, and `@ptrCast` into one
+/// yields `null` (Zig 0.17), which made the modal dialogs lose their parent
+/// window in release builds.
+pub const OptionalWidget = ?*c.GtkWidget;
 
 /// The same pointer typed as `GtkWindow*` for the window-specific functions.
 pub fn asWindow(window: Window) *c.GtkWindow {
@@ -357,7 +362,7 @@ pub fn editableText(widget: Widget) []const u8 {
     return std.mem.span(ptr);
 }
 
-pub fn scrolled(child: ?Widget) Widget {
+pub fn scrolled(child: OptionalWidget) Widget {
     const window = c.gtk_scrolled_window_new();
     c.gtk_scrolled_window_set_policy(@ptrCast(window), c.GTK_POLICY_AUTOMATIC, c.GTK_POLICY_AUTOMATIC);
     if (child) |ch| c.gtk_scrolled_window_set_child(@ptrCast(window), ch);

@@ -425,13 +425,13 @@ pub const MenuBar = struct {
     theme: *themes.Theme,
     widget: gtk.Widget,
     /// Window the action group is inserted into; null until `setWindow`.
-    window: ?gtk.Widget = null,
+    window: gtk.OptionalWidget = null,
     group: ?*c.GSimpleActionGroup = null,
     /// Model handed over to the bar; kept to release our reference.
     model: ?*c.GMenu = null,
     actions: std.ArrayList(*ActionData) = .empty,
 
-    pub fn create(gpa: Allocator, api_: *api.Api, theme: *themes.Theme, window: ?gtk.Widget) !*MenuBar {
+    pub fn create(gpa: Allocator, api_: *api.Api, theme: *themes.Theme, window: gtk.OptionalWidget) !*MenuBar {
         const self = try gpa.create(MenuBar);
         errdefer gpa.destroy(self);
         // `GtkPopoverMenuBar` wants a model at construction time; `rebuild`

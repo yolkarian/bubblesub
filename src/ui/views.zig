@@ -80,11 +80,11 @@ pub fn visibilityRules(view: View) []const VisibilityRule {
 /// lookup goes through the callback the window installs.
 pub const ViewManager = struct {
     /// Looks a target widget up in the window; null when the panel is absent.
-    find: *const fn (ctx: *anyopaque, target: api.TargetWidget) ?gtk.Widget,
+    find: *const fn (ctx: *anyopaque, target: api.TargetWidget) gtk.OptionalWidget,
     find_ctx: *anyopaque,
     current: View = .full,
 
-    pub fn init(ctx: *anyopaque, find: *const fn (*anyopaque, api.TargetWidget) ?gtk.Widget) ViewManager {
+    pub fn init(ctx: *anyopaque, find: *const fn (*anyopaque, api.TargetWidget) gtk.OptionalWidget) ViewManager {
         return .{ .find = find, .find_ctx = ctx };
     }
 

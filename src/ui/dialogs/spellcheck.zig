@@ -59,7 +59,7 @@ const DialogState = struct {
     checker: spell.BaseSpellChecker,
     cursor: spellcheck_cmd.Cursor,
     /// `text-editor` — the widget replacements are written to.
-    editor: ?gtk.Widget,
+    editor: gtk.OptionalWidget,
     mispelt: gtk.Widget,
     replacement: gtk.Widget,
     suggestions: *c.GtkListBox,
