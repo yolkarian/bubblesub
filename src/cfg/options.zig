@@ -137,11 +137,12 @@ pub const Options = struct {
         return self.storage.get(key) != null;
     }
 
-    /// Port of `OptionsConfig.__setitem__`: replaces the value and emits
-    /// `changed`.
+    /// Port of `OptionsConfig.__setitem__`: replaces the value. Like the
+    /// Python original it does not emit `changed`, which only reports a
+    /// (re)load and recent-file updates; listeners such as the config saver
+    /// and the menu rebuild would otherwise run on every stored widget state.
     pub fn set(self: *Options, key: []const u8, value: Value) Allocator.Error!void {
         try self.storage.putString(self.gpa, key, value);
-        self.changed.emit({});
     }
 
     /// Looks a value up by dotted path, e.g. `"gui.visibility.note-editor"`.
@@ -220,8 +221,9 @@ pub const Options = struct {
         return out;
     }
 
-    /// Port of `OptionsConfig.__setitem__` for a nested option: creates the
-    /// intermediate maps, takes ownership of `value` and emits `changed`.
+    /// Port of `OptionsConfig.__setitem__` for a nested option
+    /// (`opt["gui"]["x"] = y`): creates the intermediate maps and takes
+    /// ownership of `value`. Does not emit `changed` (see `set`).
     pub fn put(self: *Options, path: []const u8, value: Value) Allocator.Error!void {
         var current: *Value = &self.storage;
         var parts = std.mem.splitScalar(u8, path, '.');
@@ -246,7 +248,6 @@ pub const Options = struct {
             var owned = value;
             owned.deinit(self.gpa);
         }
-        self.changed.emit({});
     }
 
     /// Port of `OptionsConfig.add_recent_file`: removes an existing entry for
@@ -438,18 +439,38 @@ test "add_recent_file dedupes, prepends and keeps ten entries" {
     try testing.expectEqualStrings("/f5.ass", files[9].string);
 }
 
+test "storing options does not notify listeners" {
+    var options = try testOptions();
+    defer options.deinit();
+
+    var changed: usize = 0;
+    const Counter = struct {
+        fn bump(n: *usize) void {
+            n.* += 1;
+        }
+    };
+    try options.changed.connect(testing.allocator, &changed, Counter.bump);
+
+    // `opt[...] = value` in Python never emitted `changed`.
+    try options.put("gui.splitters.main", .{ .integer = 300 });
+    try options.set("custom", .{ .boolean = true });
+    try testing.expectEqual(@as(usize, 0), changed);
+    try testing.expectEqual(@as(i64, 300), options.getInt("gui.splitters.main"));
+    try testing.expect(options.getBool("custom"));
+}
+
 test "merge replaces non-mappings in both directions" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{
         .sub_path = FILE_NAME,
         .data =
-            \\video:
-            \\    subs_sync_interval:
-            \\        deep: 1
-            \\basic:
-            \\    max_undo: not-a-number
-            \\
+        \\video:
+        \\    subs_sync_interval:
+        \\        deep: 1
+        \\basic:
+        \\    max_undo: not-a-number
+        \\
         ,
     });
 

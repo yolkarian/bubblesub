@@ -54,9 +54,6 @@ pub const App = struct {
     /// `focus-widget` and the view manager). A missing panel yields null.
     pub fn targetWidget(self: *App, target: api.TargetWidget) ?gtk.Widget {
         const panels = self.panels orelse return null;
-        if (self.menu_bar) |bar| {
-            _ = bar;
-        }
         if (panels.console.targetWidget(target)) |widget| return widget;
         if (panels.status_bar.targetWidget(target)) |widget| return widget;
         if (panels.subs_grid.targetWidget(target)) |widget| return widget;

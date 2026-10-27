@@ -130,6 +130,20 @@ const ModalState = struct {
 
 const MODAL_KEY = "bubblesub-modal-state";
 
+/// Response code `runModal` answers with when the window itself is closed
+/// (every dialog treats `0` as "dismissed").
+pub const MODAL_DISMISSED: c_int = 0;
+
+/// `close-request` handler installed by [`runModal`]: GTK would destroy the
+/// window while the nested loop keeps running (the loop only ends in
+/// [`quitModal`]), freezing the application. Answering the modal and
+/// returning `TRUE` keeps the window alive for the caller, which destroys it
+/// right after [`runModal`] returns.
+fn onModalWindowCloseRequest(window: *c.GtkWindow, _: ?*anyopaque) callconv(.c) c.gboolean {
+    quitModal(@ptrCast(window), MODAL_DISMISSED);
+    return TRUE;
+}
+
 /// Presents `window` and runs a nested main loop until `quitModal` is called.
 /// This replaces `await dialog.exec()` of the Python program: commands run
 /// synchronously and need the answer right away. The caller destroys the
@@ -139,6 +153,10 @@ pub fn runModal(gpa: Allocator, window: Window) c_int {
     const loop = c.g_main_loop_new(null, FALSE);
     state.* = .{ .gpa = gpa, .loop = loop.? };
     c.g_object_set_data(@ptrCast(window), MODAL_KEY, state);
+
+    // Closing the window (Escape, the window close button, `gtk_window_close`)
+    // must answer the modal, not destroy the window under the running loop.
+    _ = connect(window, "close-request", onModalWindowCloseRequest, null);
 
     c.gtk_window_present(asWindow(window));
     c.g_main_loop_run(loop);
@@ -225,6 +243,19 @@ pub fn detach(widget: Widget) void {
         return;
     }
     c.gtk_widget_unparent(widget);
+}
+
+/// Queues a redraw of `widget` and every descendant. GTK 4 reuses the render
+/// nodes of children that did not change, so custom-drawn widgets whose colours
+/// come from the theme palette have to be invalidated explicitly after a theme
+/// change.
+pub fn queueDrawTree(widget: Widget) void {
+    if (widget == null) return;
+    c.gtk_widget_queue_draw(widget);
+    var child = c.gtk_widget_get_first_child(widget);
+    while (child != null) : (child = c.gtk_widget_get_next_sibling(child)) {
+        queueDrawTree(child);
+    }
 }
 
 pub fn box(orientation: c.GtkOrientation, spacing: c_int) Widget {

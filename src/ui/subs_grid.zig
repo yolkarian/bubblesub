@@ -511,8 +511,9 @@ pub const SubsGrid = struct {
         c.gtk_widget_add_controller(self.view, @ptrCast(keys));
     }
 
-    /// Rebuilds the delegate's colours (`SubtitlesGridDelegate.on_theme_change`).
-    fn refreshPalette(self: *SubsGrid) void {
+    /// Rebuilds the delegate's colours (`SubtitlesGridDelegate.on_theme_change`,
+    /// run from the grid's `changeEvent` in Qt); called after a theme change.
+    pub fn refreshPalette(self: *SubsGrid) void {
         var palette = Palette{};
         if (self.app.theme.color("grid/ass-mark")) |color| palette.ass_mark = color;
         // The row colours come from the GTK theme, the counterpart of

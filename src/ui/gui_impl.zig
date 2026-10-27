@@ -113,6 +113,11 @@ pub const GuiImpl = struct {
         // to be copied before it enters the option tree.
         const name_copy = app.gpa.dupe(u8, kind.name()) catch return;
         app.cfg.opt.put("gui.current_theme", .{ .string = name_copy }) catch app.gpa.free(name_copy);
+        // `apply_theme` → `self.parent().update()` and every widget's
+        // `changeEvent`: panels that cache palette colours re-read them and
+        // the custom-drawn widgets repaint with the new colours.
+        if (app.panels) |panels| panels.subs_grid.refreshPalette();
+        if (app.window != null) gtk.queueDrawTree(app.window);
     }
 
     // --- message and file dialogs --------------------------------------
@@ -154,6 +159,11 @@ pub const GuiImpl = struct {
     const FileDialogState = struct {
         gpa: Allocator,
         loop: *c.GMainLoop,
+        /// Which async call was started: the finish function of the
+        /// `GAsyncResult` depends on it (`gtk_file_dialog_open_finish` on a
+        /// result of `gtk_file_dialog_save` always fails with
+        /// `G_IO_ERROR_FAILED`, i.e. every save looked cancelled).
+        mode: FileMode,
         /// Owned result path (null when cancelled); handed to the caller.
         path: ?[]u8 = null,
         dialog: ?*c.GtkFileDialog = null,
@@ -217,7 +227,7 @@ pub const GuiImpl = struct {
         defer gpa.destroy(state);
         const loop = c.g_main_loop_new(null, gtk.FALSE);
         defer c.g_main_loop_unref(loop);
-        state.* = .{ .gpa = gpa, .loop = loop.?, .dialog = dialog };
+        state.* = .{ .gpa = gpa, .loop = loop.?, .mode = mode, .dialog = dialog };
 
         const parent: ?*c.GtkWindow = if (windowOf(app)) |w| gtk.asWindow(w) else null;
         switch (mode) {
@@ -236,7 +246,14 @@ pub const GuiImpl = struct {
         const state: *FileDialogState = @ptrCast(@alignCast(data.?));
         const dialog: *c.GtkFileDialog = @ptrCast(@alignCast(source.?));
         var err: [*c]c.GError = null;
-        const file = c.gtk_file_dialog_open_finish(dialog, result, &err);
+        // The finish function must match the call that produced `result`:
+        // `gtk_file_dialog_save_finish` additionally resolves the entered
+        // name to a file in the chosen folder, which `open_finish` never
+        // does (`NULL` on a save result).
+        const file = switch (state.mode) {
+            .open => c.gtk_file_dialog_open_finish(dialog, result, &err),
+            .save => c.gtk_file_dialog_save_finish(dialog, result, &err),
+        };
         if (err != null) {
             // Cancelled or dismissed: no answer.
             c.g_error_free(err);

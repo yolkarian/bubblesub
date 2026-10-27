@@ -206,46 +206,64 @@ pub const Font = struct {
 /// CSS shared by both fixed themes. `$bg`, `$fg`, `$field`, `$border`,
 /// `$accent`, `$accent2`, `$button` and `$muted` are replaced with the
 /// palette colours of the theme (the Qt sheets hard-coded the same roles).
+/// This is plain text, not a format string: braces are written once.
+///
+/// The named `theme_*` colours are the counterpart of the `QPalette` the Qt
+/// sheets set up (`QWidget`'s colours and selection colours, the item views'
+/// base colour); custom-drawn widgets such as the subtitles grid and the
+/// spectrogram read them.
 const css_template =
-    \\window, .background {{ background-color: $bg; color: $fg; }}
-    \\label {{ background-color: transparent; color: $fg; padding: 2px; }}
-    \\label:disabled {{ color: $muted; }}
-    \\button {{ background-color: $button; border: 1px solid $bg; color: $fg; border-radius: 4px; padding: 3px; outline: none; }}
-    \\button:hover {{ border-color: $accent2; }}
-    \\button:active, button:checked {{ background-color: $field; border-color: $field; }}
-    \\button:disabled {{ background-color: $bg; color: $muted; }}
-    \\checkbutton {{ background-color: transparent; color: $fg; }}
-    \\checkbutton:disabled {{ color: $muted; }}
-    \\entry {{ background-color: $field; color: $fg; border: 1px solid $border; border-radius: 4px; padding: 2px 4px; }}
-    \\entry:hover {{ border-color: $accent2; }}
-    \\entry:focus {{ border-color: $accent; }}
-    \\entry selection {{ background-color: $accent; color: $bg; }}
-    \\textview {{ background-color: $field; color: $fg; }}
-    \\textview text {{ background-color: $field; color: $fg; }}
-    \\textview selection {{ background-color: $accent; color: $bg; }}
-    \\scrolledwindow {{ background-color: $field; border: 1px solid $bg; border-radius: 4px; }}
-    \\menubar {{ background-color: $bg; color: $fg; padding: 2px; border-bottom: 1px solid $border; }}
-    \\menubar > item {{ padding: 4px; background-color: transparent; }}
-    \\menubar > item:hover, menubar > item:selected {{ background-color: $accent2; color: $bg; }}
-    \\popover.menu {{ background-color: $bg; color: $fg; border: 1px solid $border; border-radius: 4px; padding: 2px; }}
-    \\popover.menu contents {{ background-color: $bg; }}
-    \\popover.menu modelbutton {{ background-color: $bg; color: $fg; padding: 4px 12px; }}
-    \\popover.menu modelbutton:hover {{ background-color: $accent2; color: $bg; }}
-    \\popover.menu modelbutton:disabled {{ color: $muted; }}
-    \\popover.menu accelerator {{ color: $muted; }}
-    \\popover.menu separator {{ background-color: $border; min-height: 1px; margin: 2px 0; }}
-    \\tooltip {{ background-color: $accent2; color: $bg; border: 1px solid $border; }}
-    \\paned > separator {{ background-color: $bg; min-width: 3px; min-height: 3px; }}
-    \\paned > separator:hover {{ background-color: $button; }}
-    \\#status {{ background-color: $bg; border-top: 1px solid $border; padding: 1px; }}
-    \\#status label {{ border: 1px solid $border; border-radius: 2px; padding: 0 3px; }}
-    \\#console-window {{ border: 1px solid $border; border-radius: 4px; }}
-    \\#console-window:hover {{ border-color: $accent2; }}
-    \\#console-window:focus {{ border-color: $accent; }}
-    \\#console-input {{ border: 1px solid $border; border-radius: 4px; background-color: $field; color: $fg; padding: 2px 4px; }}
-    \\#console-input:focus {{ border-color: $accent; }}
-    \\#console-container {{ background-color: $bg; }}
-    \\frame > border {{ border: 1px solid $border; }}
+    \\@define-color theme_bg_color $bg;
+    \\@define-color theme_fg_color $fg;
+    \\@define-color theme_base_color $field;
+    \\@define-color theme_text_color $fg;
+    \\@define-color theme_selected_bg_color $accent;
+    \\@define-color theme_selected_fg_color $fg;
+    \\window, .background { background-color: $bg; color: $fg; }
+    \\label { background-color: transparent; color: $fg; padding: 2px; }
+    \\label:disabled { color: $muted; }
+    \\button { background-color: $button; background-image: none; border: 1px solid $bg; color: $fg; border-radius: 4px; padding: 3px; outline: none; box-shadow: none; }
+    \\button:hover { border-color: $accent2; }
+    \\button:active, button:checked { background-color: $field; border-color: $field; }
+    \\button:disabled { background-color: $bg; color: $muted; }
+    \\checkbutton { background-color: transparent; color: $fg; }
+    \\checkbutton:disabled { color: $muted; }
+    \\entry { background-color: $field; color: $fg; border: 1px solid $border; border-radius: 4px; padding: 2px 4px; }
+    \\entry:hover { border-color: $accent2; }
+    \\entry:focus { border-color: $accent; }
+    \\entry selection { background-color: $accent; color: $fg; }
+    \\textview { background-color: $field; color: $fg; }
+    \\textview text { background-color: $field; color: $fg; }
+    \\textview selection { background-color: $accent; color: $fg; }
+    \\spinbutton { background-color: $field; color: $fg; border: 1px solid $border; border-radius: 4px; }
+    \\spinbutton:focus-within { border-color: $accent; }
+    \\spinbutton > text { background-color: transparent; color: $fg; }
+    \\scrolledwindow { background-color: $field; border: 1px solid $bg; border-radius: 4px; }
+    \\menubar { background-color: $bg; color: $fg; padding: 2px; border-bottom: 1px solid $border; }
+    \\menubar > item { padding: 4px; background-color: transparent; }
+    \\menubar > item:hover, menubar > item:selected { background-color: $accent2; color: $bg; }
+    \\popover.menu { background-color: $bg; color: $fg; border: 1px solid $border; border-radius: 4px; padding: 2px; }
+    \\popover.menu contents { background-color: $bg; }
+    \\popover.menu modelbutton { background-color: $bg; color: $fg; padding: 4px 12px; }
+    \\popover.menu modelbutton:hover { background-color: $accent2; color: $bg; }
+    \\popover.menu modelbutton:disabled { color: $muted; }
+    \\popover.menu accelerator { color: $muted; }
+    \\popover.menu separator { background-color: $border; min-height: 1px; margin: 2px 0; }
+    \\tooltip { background-color: $accent2; color: $bg; border: 1px solid $border; }
+    \\paned > separator { background-color: $bg; min-width: 3px; min-height: 3px; }
+    \\paned > separator:hover { background-color: $button; }
+    \\#status { background-color: $bg; border-top: 1px solid $border; padding: 1px; }
+    \\#status label { border: 1px solid $border; border-radius: 2px; padding: 0 3px; }
+    \\#console-window { border: 1px solid $border; border-radius: 4px; }
+    \\#console-window:hover { border-color: $accent2; }
+    \\#console-window:focus { border-color: $accent; }
+    \\#console-input { border: 1px solid $border; border-radius: 4px; background-color: $field; color: $fg; padding: 2px 4px; }
+    \\#console-input:focus { border-color: $accent; }
+    \\#console-container { background-color: $bg; }
+    \\frame > border { border: 1px solid $border; }
+    \\columnview, columnview > listview, columnview > listview > row { background-color: $field; color: $fg; }
+    \\columnview > listview > row:selected { background-color: $accent; color: $fg; }
+    \\columnview > header > button { background-color: $bg; color: $fg; border-radius: 0; border: 1px solid $border; }
 ;
 
 /// Role colours per fixed theme, taken from the generated Qt sheets.
@@ -451,6 +469,29 @@ test "css substitution" {
     const font_css = try buildCss(gpa, .light, .{ .family = "Noto Sans", .point_size = 11 });
     defer gpa.free(font_css);
     try testing.expect(std.mem.find(u8, font_css, "font-family: \"Noto Sans\"; font-size: 11pt;") != null);
+}
+
+test "theme stylesheets parse without errors" {
+    const gpa = testing.allocator;
+    const Counter = struct {
+        fn onError(_: ?*c.GtkCssProvider, _: ?*c.GtkCssSection, _: ?*c.GError, data: ?*anyopaque) callconv(.c) void {
+            const errors: *usize = @ptrCast(@alignCast(data.?));
+            errors.* += 1;
+        }
+    };
+    for ([_]ThemeKind{ .dark, .light }) |kind| {
+        const css = try buildCss(gpa, kind, .{ .family = "Noto Sans", .point_size = 11 });
+        defer gpa.free(css);
+        const text = try gpa.dupeSentinel(u8, css, 0);
+        defer gpa.free(text);
+
+        const provider = c.gtk_css_provider_new();
+        defer c.g_object_unref(@ptrCast(provider));
+        var errors: usize = 0;
+        _ = gtk.connect(provider, "parsing-error", Counter.onError, &errors);
+        c.gtk_css_provider_load_from_string(provider, text);
+        try testing.expectEqual(@as(usize, 0), errors);
+    }
 }
 
 test "qt font strings" {
