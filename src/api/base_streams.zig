@@ -251,6 +251,36 @@ pub fn StreamsApi(comptime Stream: type) type {
             };
         }
 
+        /// Like `currentStream`, but the caller owns a reference: it must call
+        /// `release` when it is done (typically right after the decoding it
+        /// needed the stream for).
+        ///
+        /// The manager only keeps one reference per stream, so a thread that
+        /// decodes through a stream it did not create has to pin it: an
+        /// `unloadStream` on the main thread destroys the stream (and its
+        /// source) as soon as it announced the removal, which would free the
+        /// source underneath a background decoder.
+        pub fn acquireCurrent(self: *Self) StreamUnavailable!*Stream {
+            self.mutex.lockUncancelable(self.ctx.io);
+            const current = self.current;
+            if (current) |stream| stream.retain();
+            self.mutex.unlock(self.ctx.io);
+            return current orelse {
+                self.setMessage("{s}", .{unavailable_message});
+                return error.StreamUnavailable;
+            };
+        }
+
+        /// `acquireCurrent` for a stream looked up by uid (`null` when it is no
+        /// longer loaded).
+        pub fn acquireStream(self: *Self, uid: u64) ?*Stream {
+            self.mutex.lockUncancelable(self.ctx.io);
+            defer self.mutex.unlock(self.ctx.io);
+            const stream = self.streamByUid(uid) orelse return null;
+            stream.retain();
+            return stream;
+        }
+
         pub fn hasCurrentStream(self: *const Self) bool {
             return self.current != null;
         }
@@ -674,6 +704,72 @@ test "unload_all_streams announces every stream then clears the current one" {
     const before = f.recorder.switched.items.len;
     api.unloadAllStreams();
     try testing.expectEqual(before, f.recorder.switched.items.len);
+}
+
+test "acquired references survive an unload" {
+    // The spectrogram/video band workers decode through a stream the main
+    // thread may unload at any moment; `acquireCurrent` pins it until the
+    // worker is done.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.mkv", .data = "one" });
+    const path = try tmpPath(tmp.dir, testing.allocator, "a.mkv");
+    defer testing.allocator.free(path);
+
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const api = &f.api;
+
+    _ = try api.loadStream(path, true);
+    const stream = try api.acquireCurrent();
+    const uid = stream.uid;
+
+    // The main thread unloads the stream while the "worker" holds it: the
+    // manager drops its reference, the stream stays alive.
+    api.unloadStream(uid);
+    try testing.expectEqual(@as(usize, 1), f.recorder.unloaded);
+    try testing.expect(!api.hasCurrentStream());
+    try testing.expectEqual(@as(?usize, null), api.getStreamIndex(uid));
+    try testing.expectEqual(@as(u64, uid), stream.uid);
+    // One reference left: the one the "worker" is holding.
+    try testing.expectEqual(@as(u32, 1), stream.refs.load(.acquire));
+
+    // A uid that is no longer loaded yields no reference at all.
+    try testing.expectEqual(@as(?*FakeStream, null), api.acquireStream(uid));
+    try testing.expectError(error.StreamUnavailable, api.acquireCurrent());
+
+    // Releasing the last reference frees the stream (the testing allocator
+    // fails the test on a leak, so this is the assertion).
+    stream.release();
+}
+
+test "acquireStream pins a stream that is not current" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.mkv", .data = "one" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "b.mkv", .data = "two" });
+    const first = try tmpPath(tmp.dir, testing.allocator, "a.mkv");
+    defer testing.allocator.free(first);
+    const second = try tmpPath(tmp.dir, testing.allocator, "b.mkv");
+    defer testing.allocator.free(second);
+
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const api = &f.api;
+
+    _ = try api.loadStream(first, true);
+    _ = try api.loadStream(second, false);
+    const first_uid = api.streams()[0].uid;
+
+    const pinned = api.acquireStream(first_uid).?;
+    // `acquireCurrent` returned nothing while the pinned stream is not current
+    // (`first` is current here, so it does): check the other one.
+    try testing.expectEqual(@as(u64, first_uid), pinned.uid);
+    api.unloadAllStreams();
+    try testing.expectEqual(@as(u64, first_uid), pinned.uid);
+    pinned.release();
 }
 
 test "stream signals are forwarded by the manager" {

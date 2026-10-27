@@ -171,6 +171,11 @@ pub fn QueueWorker(comptime Task: type, comptime Context: type) type {
 
         pub const ProcessFn = *const fn (ctx: Context, task: Task) TaskError!void;
         pub const HookFn = *const fn (ctx: Context) void;
+        /// Called for every task dropped without being processed (`clearTasks`,
+        /// `stop`). Runs on the thread that drops, so it must be thread safe
+        /// and must not block: the video band worker releases the stream
+        /// reference its tasks own here.
+        pub const DropFn = *const fn (ctx: Context, task: Task) void;
 
         gpa: Allocator,
         io: Io,
@@ -181,6 +186,8 @@ pub fn QueueWorker(comptime Task: type, comptime Context: type) type {
         on_started: ?HookFn = null,
         /// Called on the worker thread after the loop ends.
         on_finished: ?HookFn = null,
+        /// Called for dropped tasks (see `DropFn`).
+        drop: ?DropFn = null,
 
         mutex: Io.Mutex = .init,
         cond: Io.Condition = .init,
@@ -228,23 +235,36 @@ pub fn QueueWorker(comptime Task: type, comptime Context: type) type {
             self.* = undefined;
         }
 
-        /// Appends a task to the queue.
-        pub fn schedule(self: *Self, task: Task) void {
+        /// Appends a task to the queue. Returns false when the task could not
+        /// be queued (out of memory), in which case the caller keeps its
+        /// resources.
+        pub fn schedule(self: *Self, task: Task) bool {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             self.queue.append(self.gpa, task) catch {
                 self.log.err("cannot queue a background task: out of memory", .{});
-                return;
+                return false;
             };
             self.cond.signal(self.io);
+            return true;
         }
 
         /// Removes all remaining tasks without processing them (Python's
-        /// `clearTasks`; does not fire the finished signal).
+        /// `clearTasks`; does not fire the finished signal). Every dropped task
+        /// is handed to `drop` so its resources are released.
         pub fn clearTasks(self: *Self) void {
             self.mutex.lockUncancelable(self.io);
-            defer self.mutex.unlock(self.io);
-            self.queue.clearRetainingCapacity();
+            const dropped = self.queue.toOwnedSlice(self.gpa) catch blk: {
+                self.queue.clearRetainingCapacity();
+                break :blk &.{};
+            };
+            self.queue = .empty;
+            self.mutex.unlock(self.io);
+            defer self.gpa.free(dropped);
+
+            if (self.drop) |hook| {
+                for (dropped) |task| hook(self.ctx, task);
+            }
         }
 
         /// Number of queued (not yet started) tasks.
@@ -427,9 +447,9 @@ test "queue worker processes tasks in order and can be cleared" {
     defer worker.deinit();
 
     try worker.start();
-    worker.schedule(1);
-    worker.schedule(2);
-    worker.schedule(3);
+    try testing.expect(worker.schedule(1));
+    try testing.expect(worker.schedule(2));
+    try testing.expect(worker.schedule(3));
 
     const start = Io.Timestamp.now(testing.io, .awake);
     while (state.count() < 3) {
@@ -439,7 +459,7 @@ test "queue worker processes tasks in order and can be cleared" {
     try testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, state.seen.items);
 
     // Clearing drops what has not been picked up yet.
-    worker.schedule(4);
+    try testing.expect(worker.schedule(4));
     worker.clearTasks();
     try testing.expectEqual(@as(usize, 0), worker.pendingCount());
     worker.stop();

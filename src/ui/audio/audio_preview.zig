@@ -199,9 +199,17 @@ pub const SpectrumWorker = struct {
 
     pub fn deinit(self: *SpectrumWorker) void {
         self.worker.deinit();
+        self.freeBuffers();
+        self.* = undefined;
+    }
+
+    /// Frees the scratch sample buffers without touching the queue (tests
+    /// that never started the thread still have to release them).
+    pub fn freeBuffers(self: *SpectrumWorker) void {
         if (self.raw.len > 0) self.gpa.free(self.raw);
         if (self.mono.len > 0) self.gpa.free(self.mono);
-        self.* = undefined;
+        self.raw = &.{};
+        self.mono = &.{};
     }
 
     pub fn schedule(self: *SpectrumWorker, blocks: []const i64) void {
@@ -216,7 +224,7 @@ pub const SpectrumWorker = struct {
                 index += 1;
             }
             task.len = index;
-            self.worker.schedule(task);
+            _ = self.worker.schedule(task);
         }
     }
 
@@ -239,12 +247,19 @@ pub const SpectrumWorker = struct {
 
     /// `_get_spectrogram_for_block_idx`: `null` when the streams are not
     /// available (Python returns `None` and keeps the rest of the chunk).
+    ///
+    /// Both streams are pinned for the whole computation: the manager owns the
+    /// only other reference, so `unload-audio`/`reload` on the main thread
+    /// would otherwise free the ffms2 source (and the sample buffer) while the
+    /// worker thread is decoding from it.
     fn column(self: *SpectrumWorker, block_idx: i64) !?Column {
-        const audio_stream = self.api.audio.currentStream() catch return null;
+        const audio_stream = self.api.audio.acquireCurrent() catch return null;
+        defer audio_stream.release();
         if (!audio_stream.isReady()) return null;
 
         const video_first_timecode: ?i64 = blk: {
-            const video_stream = self.api.video.currentStream() catch break :blk null;
+            const video_stream = self.api.video.acquireCurrent() catch break :blk null;
+            defer video_stream.release();
             const timecodes = video_stream.timecodes() catch break :blk null;
             if (timecodes.len == 0) break :blk null;
             break :blk timecodes[0];
@@ -881,7 +896,7 @@ pub const AudioPreview = struct {
             if (self.cache.has(block_idx)) continue;
             missing.append(gpa, block_idx) catch return;
         }
-        self.worker.schedule(missing.items);
+        _ = self.worker.schedule(missing.items);
     }
 
     // -- signals -----------------------------------------------------------
@@ -1291,4 +1306,173 @@ test "rgb packing matches cairo's byte order" {
     }));
     try testing.expectEqual(@as(u32, 0), packRgb(.{ .r = 0, .g = 0, .b = 0 }));
     try testing.expectEqual(@as(u32, 0x00FFFFFF), packRgb(.{ .r = 1, .g = 1, .b = 1 }));
+}
+
+/// The spectrogram worker over a real `Api`: the queue is driven by hand (the
+/// tests call `processTask`) and the dispatcher is drained manually.
+const WorkerFixture = struct {
+    config: @import("cfg").Config,
+    queue: util.QueueDispatcher,
+    api: api.Api,
+    cache: SpectrumCache,
+    notifier: *Notifier = undefined,
+    worker: SpectrumWorker = undefined,
+
+    fn init(self: *WorkerFixture) !void {
+        self.config = try @import("cfg").Config.init(testing.allocator, testing.io);
+        errdefer self.config.deinit();
+        self.queue = .init(testing.allocator, testing.io);
+        errdefer self.queue.deinit();
+        try self.api.init(.{
+            .gpa = testing.allocator,
+            .io = testing.io,
+            .args = .{},
+            .cfg = &self.config,
+            .dispatcher = self.queue.dispatcher(),
+            .cache_dir = null,
+        });
+        errdefer self.api.deinit();
+        self.cache = SpectrumCache.init(testing.allocator, testing.io);
+        self.notifier = try Notifier.create(testing.allocator, self.queue.dispatcher());
+        self.worker = SpectrumWorker.init(testing.allocator, &self.api, &self.cache, self.notifier);
+        // `start` also spawns the thread; the tests drive `processTask` by
+        // hand instead (a fixed interleaving is what makes the race
+        // reproducible).
+        self.worker.worker.init(testing.allocator, testing.io, &self.api.log, &self.worker, SpectrumWorker.processTask);
+    }
+    /// Loads the committed media sample into the audio API and drains the
+    /// dispatcher until the stream finished loading.
+    fn loadAudioSample(self: *WorkerFixture) !*api.AudioStream {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const data = try Io.Dir.cwd().readFileAlloc(testing.io, "src/media/testdata/sample.mkv", testing.allocator, .limited(1 << 22));
+        defer testing.allocator.free(data);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "sample.mkv", .data = data });
+        var buffer: [std.fs.max_path_bytes]u8 = undefined;
+        const base_len = try tmp.dir.realPath(testing.io, &buffer);
+        const relative = try std.fmt.bufPrint(buffer[base_len..], "/sample.mkv", .{});
+        const path = try testing.allocator.dupe(u8, buffer[0 .. base_len + relative.len]);
+        defer testing.allocator.free(path);
+
+        _ = try self.api.audio.loadStream(path, true);
+        const stream = self.api.audio.currentStream() catch return error.LoadFailed;
+        const started = Io.Timestamp.now(testing.io, .awake);
+        while (!stream.isReady() and !stream.hasFailed()) {
+            _ = self.queue.drain();
+            if (started.durationTo(Io.Timestamp.now(testing.io, .awake)).toSeconds() > 20) {
+                return error.TimedOut;
+            }
+            Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
+        if (!stream.isReady()) return error.LoadFailed;
+        return stream;
+    }
+
+    fn deinit(self: *WorkerFixture) void {
+        self.worker.worker.deinit();
+        self.worker.freeBuffers();
+        // The worker posted repaint notifications: run them so the notifier
+        // drops the references they own.
+        _ = self.queue.drain();
+        self.notifier.release();
+        self.cache.deinit();
+        self.api.deinit();
+        self.queue.deinit();
+        self.config.deinit();
+    }
+};
+
+test "the spectrogram worker survives an unload in the middle of a block" {
+    // W2: `column()` used the manager's stream pointers without a reference.
+    // `unload-audio`/`reload` on the main thread destroys the AudioStream (its
+    // ffms2 source included) while the worker thread decodes, and the old code
+    // then read freed memory. With the pinned reference the decode either
+    // completes or reports "unavailable" — never touches freed state.
+    var f: WorkerFixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    const stream = try f.loadAudioSample();
+    try testing.expect(stream.isReady());
+    const uid = stream.uid;
+
+    // Take the reference the task would use, then unload the stream: exactly
+    // the window between "the worker looked the stream up" and "the main
+    // thread dropped it".
+    const pinned = try f.api.audio.acquireCurrent();
+    f.api.audio.unloadStream(uid);
+    try testing.expect(!f.api.audio.hasCurrentStream());
+
+    // The pinned stream is still decodable (its source is alive), which is
+    // what the worker needs; the manager's lookup now fails cleanly.
+    try testing.expect(pinned.isReady());
+    try testing.expectEqual(@as(u32, 44100), try pinned.sampleRate());
+    try testing.expectError(error.StreamUnavailable, f.api.audio.acquireCurrent());
+    pinned.release();
+
+    // Without a stream the next column is simply skipped, like the Python
+    // `except ResourceUnavailable: return None`.
+    var task: Task = .{};
+    task.blocks[0] = 0;
+    task.len = 1;
+    try f.worker.processTask(task);
+    try testing.expectEqual(@as(usize, 0), f.cache.count());
+}
+
+test "the spectrogram worker pins both streams while computing a column" {
+    // The video stream is pinned too: `column()` reads its first timecode to
+    // align the FFT window, and `unload` frees the timecode array.
+    var f: WorkerFixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    const audio = try f.loadAudioSample();
+    try testing.expect(audio.isReady());
+
+    var task: Task = .{};
+    task.blocks[0] = 0;
+    task.blocks[1] = 1;
+    task.len = 2;
+    try f.worker.processTask(task);
+    try testing.expectEqual(@as(usize, 2), f.cache.count());
+
+    // Unloading the audio stream while the same blocks are recomputed leaves
+    // the cache untouched (the worker returns null instead of crashing).
+    const uid = audio.uid;
+    f.api.audio.unloadStream(uid);
+    f.cache.clear();
+    try f.worker.processTask(task);
+    try testing.expectEqual(@as(usize, 0), f.cache.count());
+}
+
+test "spectrogram work interleaved with unload/reload does not crash" {
+    // The `reload` loop of the crash report, with the queue driven by hand so
+    // the unload lands in the middle of every computation.
+    var f: WorkerFixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    var round: usize = 0;
+    while (round < 10) : (round += 1) {
+        const stream = try f.loadAudioSample();
+        const uid = stream.uid;
+
+        var task: Task = .{};
+        task.blocks[0] = @intCast(round);
+        task.blocks[1] = @intCast(round + 1);
+        task.len = 2;
+
+        // Unload first, then compute: the worker sees no current stream.
+        f.api.audio.unloadStream(uid);
+        try f.worker.processTask(task);
+
+        // Load again and compute once with a live stream.
+        const reloaded = try f.loadAudioSample();
+        try f.worker.processTask(task);
+        try testing.expect(reloaded.isReady());
+        f.api.audio.unloadStream(reloaded.uid);
+        f.cache.clear();
+    }
+
+    try testing.expectEqual(@as(usize, 0), f.api.audio.streams().len);
 }

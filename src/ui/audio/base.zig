@@ -169,6 +169,15 @@ pub fn createNewSubtitle(a: *api.Api, pts_in: i64, by_end: bool) void {
 ///
 /// The Python original kept one executor per mode; only the active one ever
 /// carried state, so a single object with per-mode fields is equivalent.
+///
+/// The executors snapshot the dragged events as raw pointers, but the program
+/// keeps running (and the hotkeys stay active) while the mouse button is held:
+/// an `undo`/`redo` in the middle of a drag swaps the whole event list and
+/// frees the snapshotted events. The drag therefore listens to
+/// `items_removed`/`subs.loaded` and drops its state — and the mode — as soon
+/// as the list it pointed into changed under it; the next `apply` is then a
+/// no-op and `end` no longer captures an undo state (the user's explicit
+/// undo/redo already did).
 pub const Drag = struct {
     gpa: Allocator,
     api: *api.Api,
@@ -179,12 +188,15 @@ pub const Drag = struct {
     source_events: std.ArrayList(*ass.Event) = .empty,
     /// `SubtitleSplitDragModeExecutor.copied_events`.
     copied_events: std.ArrayList(*ass.Event) = .empty,
+    /// Whether `invalidate` is connected to the event list.
+    watching: bool = false,
 
     pub fn init(gpa: Allocator, api_: *api.Api) Drag {
         return .{ .gpa = gpa, .api = api_ };
     }
 
     pub fn deinit(self: *Drag) void {
+        self.unwatch();
         self.clearState();
         self.selected_events.deinit(self.gpa);
         self.source_events.deinit(self.gpa);
@@ -198,9 +210,52 @@ pub const Drag = struct {
         self.copied_events.clearRetainingCapacity();
     }
 
+    /// Connects the invalidation handlers on first use: `init` may return a
+    /// temporary that is then copied into the owning widget, so the address
+    /// is only stable once the widget holds the executor.
+    fn watch(self: *Drag) void {
+        if (self.watching) return;
+        const events = self.api.subs.events();
+        events.items_removed.connect(self.gpa, self, Drag.onItemsRemoved) catch return;
+        self.api.subs.loaded.connect(self.gpa, self, Drag.onSubsLoaded) catch {
+            events.items_removed.disconnect(self, Drag.onItemsRemoved);
+            return;
+        };
+        self.watching = true;
+    }
+
+    fn unwatch(self: *Drag) void {
+        if (!self.watching) return;
+        self.watching = false;
+        self.api.subs.events().items_removed.disconnect(self, Drag.onItemsRemoved);
+        self.api.subs.loaded.disconnect(self, Drag.onSubsLoaded);
+    }
+
+    fn onItemsRemoved(self: *Drag, _: ass.Range) void {
+        self.invalidate();
+    }
+
+    fn onSubsLoaded(self: *Drag) void {
+        self.invalidate();
+    }
+
+    /// Drops the state of the drag without capturing an undo state. The event
+    /// pointers in `selected_events`/`source_events`/`copied_events` may
+    /// already be dangling here, so they are only discarded, never read.
+    pub fn invalidate(self: *Drag) void {
+        self.mode = null;
+        self.clearState();
+    }
+
+    /// Whether a drag is in progress (`mouseMoveEvent` reads it per motion).
+    pub fn isActive(self: *const Drag) bool {
+        return self.mode != null;
+    }
+
     /// `begin_drag_mode`: ends a drag that is still in progress, snapshots the
     /// selection and runs the mode-specific setup.
     pub fn begin(self: *Drag, mode: DragMode, pts: i64) void {
+        self.watch();
         if (self.mode != null) self.end();
         self.clearState();
         self.mode = mode;
@@ -735,6 +790,89 @@ test "drag end pushes an undo state" {
     try testing.expectEqual(@as(usize, 1), a.subs.events().len());
     try testing.expectEqual(@as(i64, 1000), a.subs.events().get(0).start);
     _ = event;
+}
+
+test "an undo in the middle of a drag does not touch the replaced events" {
+    // Hotkeys stay active while the mouse button is held: `undo` between
+    // `begin` and `apply` swaps the whole event list (replaceContents destroys
+    // the old events), so the snapshotted pointers must never be dereferenced.
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = &f.api;
+
+    _ = try f.insertEvent(1000, 2000, "a");
+    a.subs.loaded.emit({});
+    try a.subs.setSelectedIndexes(&.{0});
+
+    var drag = Drag.init(testing.allocator, a);
+    defer drag.deinit();
+
+    drag.begin(.subtitle_start, 1000);
+    drag.apply(1200);
+    try testing.expectEqual(@as(i64, 1200), a.subs.events().get(0).start);
+
+    // The drag captured the old event; the undo replaces it with the snapshot.
+    _ = a.undo.push();
+    try a.undo.undo();
+    try testing.expect(drag.mode == null);
+
+    // The motion and the release that follow are harmless no-ops.
+    drag.apply(5000);
+    try testing.expectEqual(@as(i64, 1000), a.subs.events().get(0).start);
+    const depth = a.undo.depth();
+    drag.end();
+    try testing.expectEqual(depth, a.undo.depth());
+}
+
+test "a split drag stops when the event list is replaced" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = &f.api;
+
+    _ = try f.insertEvent(1000, 5000, "text");
+    a.subs.loaded.emit({});
+    try a.subs.setSelectedIndexes(&.{0});
+
+    var drag = Drag.init(testing.allocator, a);
+    defer drag.deinit();
+
+    drag.begin(.subtitle_split, 3000);
+    try testing.expectEqual(@as(usize, 2), a.subs.events().len());
+    try testing.expect(drag.mode != null);
+
+    // A `subs.loaded` (open/reload) invalidates the drag as well.
+    a.subs.loaded.emit({});
+    try testing.expect(drag.mode == null);
+    drag.apply(4000);
+    try testing.expectEqual(@as(i64, 5000), a.subs.events().get(0).end);
+    drag.end();
+}
+
+test "removing events cancels an active drag" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = &f.api;
+
+    _ = try f.insertEvent(1000, 2000, "a");
+    _ = try f.insertEvent(3000, 4000, "b");
+    a.subs.loaded.emit({});
+    try a.subs.setSelectedIndexes(&.{ 0, 1 });
+
+    var drag = Drag.init(testing.allocator, a);
+    defer drag.deinit();
+    drag.begin(.subtitle_end, 4000);
+    try testing.expect(drag.isActive());
+
+    // Deleting the dragged events frees them; the drag must not keep writing
+    // into them.
+    a.subs.events().remove(0, 1);
+    try testing.expect(!drag.isActive());
+    drag.apply(1000);
+    try testing.expectEqual(@as(i64, 4000), a.subs.events().get(0).end);
+    drag.end();
 }
 
 test "wheel zoom keeps the pointer position stable" {

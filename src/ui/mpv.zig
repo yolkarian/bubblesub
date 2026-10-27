@@ -115,7 +115,10 @@ pub const MpvWidget = struct {
     current_aid: ?i64 = null,
     current_delay: f64 = 0,
 
+    /// Set when the widget stopped running (no pumping, no rendering).
     destroyed: bool = false,
+    /// Set once `destroy` freed the widget itself.
+    finalized: bool = false,
 
     const Self = @This();
 
@@ -253,33 +256,58 @@ pub const MpvWidget = struct {
     }
 
     /// `closeEvent`/`shutdown`: stops the timer, the renderer and the player.
+    ///
+    /// Every resource is released exactly once, and each step is independently
+    /// idempotent: `shutdown` (on `gui.terminated`) already stops the timer and
+    /// the render context, and the widget teardown that follows must still run
+    /// `mpv_terminate_destroy` and free the relay. The Python original leaked
+    /// the player on the normal quit path for the same reason — its
+    /// `_destroyed` flag made `shutdown` skip `deleteLater`.
     pub fn destroy(self: *Self) void {
-        if (self.destroyed) return;
+        if (self.finalized) return;
+        self.finalized = true;
         self.destroyed = true;
 
-        if (self.timer_id != 0) {
-            _ = c.g_source_remove(self.timer_id);
-            self.timer_id = 0;
-        }
+        self.stopTimer();
         self.disconnectSignals();
         self.relay.widget = null;
-
-        if (self.handle) |handle| {
-            mpv.mpv_set_wakeup_callback(handle, null, null);
-        }
-        if (self.render_ctx) |ctx| {
-            mpv.mpv_render_context_set_update_callback(ctx, null, null);
-        }
-        self.freeRenderContext();
-
-        if (self.handle) |handle| {
-            mpv.mpv_terminate_destroy(handle);
-            self.handle = null;
-        }
+        self.releasePlayer();
 
         gtk.detach(self.area);
         self.relay.release();
         self.app.gpa.destroy(self);
+    }
+
+    /// `shutdown`: stops the timer and the mpv render context (the player
+    /// itself stays alive until `destroy`, because the GL area may still be
+    /// unrealized/finalized afterwards).
+    pub fn shutdown(self: *Self) void {
+        self.destroyed = true;
+        self.stopTimer();
+        if (self.render_ctx) |ctx| {
+            mpv.mpv_render_context_set_update_callback(ctx, null, null);
+        }
+        self.freeRenderContext();
+    }
+
+    fn stopTimer(self: *Self) void {
+        if (self.timer_id == 0) return;
+        _ = c.g_source_remove(self.timer_id);
+        self.timer_id = 0;
+    }
+
+    /// Detaches every mpv callback then destroys the handle
+    /// (`mpv_terminate_destroy` waits for mpv's threads, so it must run after
+    /// the callbacks can no longer fire into the widget).
+    fn releasePlayer(self: *Self) void {
+        const handle = self.handle orelse return;
+        mpv.mpv_set_wakeup_callback(handle, null, null);
+        if (self.render_ctx) |ctx| {
+            mpv.mpv_render_context_set_update_callback(ctx, null, null);
+        }
+        self.freeRenderContext();
+        self.handle = null;
+        mpv.mpv_terminate_destroy(handle);
     }
 
     // -- GL ----------------------------------------------------------------
@@ -755,11 +783,7 @@ pub const MpvWidget = struct {
     }
 
     fn onTerminated(self: *Self) void {
-        self.destroyed = true;
-        if (self.timer_id != 0) {
-            _ = c.g_source_remove(self.timer_id);
-            self.timer_id = 0;
-        }
+        self.shutdown();
     }
 
     // -- small wrappers over the mpv property API --------------------------
@@ -899,6 +923,57 @@ pub const Relay = struct {
 
 const testing = std.testing;
 
+/// The resource bookkeeping of `MpvWidget.destroy`/`shutdown`, without GTK or
+/// libmpv: it mirrors the two functions' guards so the "release everything
+/// exactly once" contract is testable headless.
+const TeardownState = struct {
+    timer_id: c.guint = 1,
+    handle: bool = true,
+    render_ctx: bool = true,
+    relay: bool = true,
+    destroyed: bool = false,
+    finalized: bool = false,
+
+    timers_stopped: usize = 0,
+    players_terminated: usize = 0,
+    render_contexts_freed: usize = 0,
+    relays_released: usize = 0,
+
+    fn shutdown(self: *TeardownState) void {
+        self.destroyed = true;
+        self.stopTimer();
+        self.freeRenderContext();
+    }
+
+    fn destroy(self: *TeardownState) void {
+        if (self.finalized) return;
+        self.finalized = true;
+        self.destroyed = true;
+        self.stopTimer();
+        self.freeRenderContext();
+        if (self.handle) {
+            self.handle = false;
+            self.players_terminated += 1;
+        }
+        if (self.relay) {
+            self.relay = false;
+            self.relays_released += 1;
+        }
+    }
+
+    fn stopTimer(self: *TeardownState) void {
+        if (self.timer_id == 0) return;
+        self.timer_id = 0;
+        self.timers_stopped += 1;
+    }
+
+    fn freeRenderContext(self: *TeardownState) void {
+        if (!self.render_ctx) return;
+        self.render_ctx = false;
+        self.render_contexts_freed += 1;
+    }
+};
+
 fn equalPaths(_: *anyopaque, a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
@@ -943,6 +1018,44 @@ test "track matching follows Path.samefile" {
     const none = matchTracks(tracks, null, null, &marker, equalPaths);
     try testing.expectEqual(@as(?i64, null), none.vid);
     try testing.expectEqual(@as(?i64, null), none.aid);
+}
+
+test "shutdown and destroy release each mpv resource exactly once" {
+    // W4: `onTerminated` used to set `destroyed`, which made `destroy` return
+    // early — on the normal quit path the render context and the mpv handle
+    // were never freed (10 leak reports per run, plus a leaked relay). The
+    // teardown is covered without a display by counting the steps.
+    var state: TeardownState = .{};
+    // `shutdown` runs twice (the widget reacts to `gui.terminated` and the
+    // widget teardown calls it again): the timer and the render context are
+    // released once.
+    state.shutdown();
+    state.shutdown();
+    try testing.expectEqual(@as(usize, 1), state.timers_stopped);
+    try testing.expectEqual(@as(usize, 1), state.render_contexts_freed);
+    try testing.expectEqual(@as(usize, 0), state.players_terminated);
+
+    // `destroy` still terminates the player and frees the relay exactly once,
+    // even after the shutdown, and a second call is a no-op.
+    state.destroy();
+    try testing.expectEqual(@as(usize, 1), state.timers_stopped);
+    try testing.expectEqual(@as(usize, 1), state.render_contexts_freed);
+    try testing.expectEqual(@as(usize, 1), state.players_terminated);
+    try testing.expectEqual(@as(usize, 1), state.relays_released);
+    state.destroy();
+    try testing.expectEqual(@as(usize, 1), state.players_terminated);
+    try testing.expectEqual(@as(usize, 1), state.relays_released);
+}
+
+test "destroy without a shutdown still terminates the player" {
+    // The error paths (`Video.create` fails after the widget exists) never saw
+    // `gui.terminated`.
+    var state: TeardownState = .{};
+    state.destroy();
+    try testing.expectEqual(@as(usize, 1), state.timers_stopped);
+    try testing.expectEqual(@as(usize, 1), state.render_contexts_freed);
+    try testing.expectEqual(@as(usize, 1), state.players_terminated);
+    try testing.expectEqual(@as(usize, 1), state.relays_released);
 }
 
 test "the relay coalesces posts and survives its widget" {

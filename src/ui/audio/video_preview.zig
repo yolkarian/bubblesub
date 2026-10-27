@@ -23,6 +23,11 @@ const Notifier = @import("notifier.zig").Notifier;
 const video_band = media.video_band;
 
 /// One queued batch of frame indexes (`chunks(not_cached_frames, CHUNK_SIZE)`).
+///
+/// The task owns a reference to the stream it decodes from: the manager only
+/// keeps one reference per stream, so a task queued before `unloadStream`
+/// would otherwise outlive the stream (and the worker thread would decode from
+/// a freed ffms2 source). `processTask` releases it.
 pub const Task = struct {
     stream: *api.VideoStream,
     frames: [video_band.chunk_size]usize = @splat(0),
@@ -35,6 +40,28 @@ pub const Task = struct {
 
 /// Port of `VideoBandWorker`: decodes band columns for one stream at a time and
 /// caches them (`self.cache[stream.uid]`).
+/// Reference counted band cache.
+///
+/// The cache outlives its map entry while the worker thread is still decoding
+/// into it: `onStreamUnloaded` drops the map entry but the pixels are only
+/// freed when the last task using them is done. Every read and write of the
+/// pixels happens under the worker mutex.
+pub const CacheEntry = struct {
+    gpa: Allocator,
+    cache: video_band.Cache,
+    refs: std.atomic.Value(u32) = .init(1),
+
+    pub fn retain(self: *CacheEntry) void {
+        _ = self.refs.fetchAdd(1, .monotonic);
+    }
+
+    pub fn release(self: *CacheEntry) void {
+        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        self.cache.deinit();
+        self.gpa.destroy(self);
+    }
+};
+
 pub const VideoBandWorker = struct {
     gpa: Allocator,
     io: Io,
@@ -42,11 +69,15 @@ pub const VideoBandWorker = struct {
     cache_dir: ?[]const u8,
 
     mutex: Io.Mutex = .init,
-    /// Per-stream pixel caches, keyed by stream uid.
-    caches: std.AutoHashMapUnmanaged(u64, *video_band.Cache) = .empty,
+    /// Per-stream pixel caches, keyed by stream uid. The map owns one
+    /// reference per entry.
+    caches: std.AutoHashMapUnmanaged(u64, *CacheEntry) = .empty,
     /// The stream the queued tasks belong to (Python re-read it per task).
     worker: api.QueueWorker(Task, *VideoBandWorker),
     notifier: *Notifier,
+    /// Number of tasks the worker thread finished (diagnostics and tests: the
+    /// thread has no other observable completion signal).
+    processed: std.atomic.Value(u32) = .init(0),
 
     pub fn init(
         gpa: Allocator,
@@ -65,8 +96,16 @@ pub const VideoBandWorker = struct {
         };
     }
 
-    pub fn start(self: *VideoBandWorker) !void {
+    /// Wires the queue; `start` also runs its thread. Tests that drive
+    /// `processTask` by hand call this instead (the queue has to be
+    /// initialized before tasks may be scheduled).
+    pub fn prepare(self: *VideoBandWorker) void {
         self.worker.init(self.gpa, self.io, &self.api.log, self, processTask);
+        self.worker.drop = dropTask;
+    }
+
+    pub fn start(self: *VideoBandWorker) !void {
+        self.prepare();
         try self.worker.start();
     }
 
@@ -77,10 +116,7 @@ pub const VideoBandWorker = struct {
     pub fn deinit(self: *VideoBandWorker) void {
         self.worker.deinit();
         var it = self.caches.valueIterator();
-        while (it.next()) |cache| {
-            cache.*.deinit();
-            self.gpa.destroy(cache.*);
-        }
+        while (it.next()) |entry| entry.*.release();
         self.caches.deinit(self.gpa);
         self.* = undefined;
     }
@@ -96,7 +132,7 @@ pub const VideoBandWorker = struct {
             return;
         };
 
-        const uncached = cache_ptr.uncachedFrames(self.gpa) catch return;
+        const uncached = cache_ptr.cache.uncachedFrames(self.gpa) catch return;
         defer self.gpa.free(uncached);
 
         var offset: usize = 0;
@@ -105,7 +141,10 @@ pub const VideoBandWorker = struct {
             var task: Task = .{ .stream = stream };
             @memcpy(task.frames[0 .. end - offset], uncached[offset..end]);
             task.len = end - offset;
-            self.worker.schedule(task);
+            // The task keeps the stream alive until `processTask` ran; a task
+            // that could not be queued drops its reference again.
+            stream.retain();
+            if (!self.worker.schedule(task)) stream.release();
         }
 
         // `stream_loaded` handlers repaint: the band now has a cache.
@@ -119,9 +158,12 @@ pub const VideoBandWorker = struct {
         self.notifier.post();
     }
 
-    fn loadCache(self: *VideoBandWorker, stream: *api.VideoStream, frame_count: usize) !*video_band.Cache {
-        const cache = try self.gpa.create(video_band.Cache);
-        errdefer self.gpa.destroy(cache);
+    fn loadCache(self: *VideoBandWorker, stream: *api.VideoStream, frame_count: usize) !*CacheEntry {
+        const entry = try self.gpa.create(CacheEntry);
+        errdefer self.gpa.destroy(entry);
+        // The map owns the initial reference; `refs`/`gpa` must be set before
+        // anything can release the entry.
+        entry.* = .{ .gpa = self.gpa, .cache = undefined };
 
         var loaded_cache: ?video_band.Cache = null;
         if (self.cache_dir) |dir| {
@@ -136,20 +178,17 @@ pub const VideoBandWorker = struct {
         }
 
         if (loaded_cache) |value| {
-            cache.* = value;
+            entry.cache = value;
         } else {
-            cache.* = try video_band.Cache.init(self.gpa, frame_count);
+            entry.cache = try video_band.Cache.init(self.gpa, frame_count);
         }
 
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        const entry = try self.caches.getOrPut(self.gpa, stream.uid);
-        if (entry.found_existing) {
-            entry.value_ptr.*.deinit();
-            self.gpa.destroy(entry.value_ptr.*);
-        }
-        entry.value_ptr.* = cache;
-        return cache;
+        const slot = try self.caches.getOrPut(self.gpa, stream.uid);
+        if (slot.found_existing) slot.value_ptr.*.release();
+        slot.value_ptr.* = entry;
+        return entry;
     }
 
     fn saveAndDrop(self: *VideoBandWorker, stream: *api.VideoStream) void {
@@ -159,19 +198,27 @@ pub const VideoBandWorker = struct {
         self.mutex.lockUncancelable(self.io);
         const maybe_cache = self.caches.fetchRemove(stream.uid);
         self.mutex.unlock(self.io);
-        const entry = maybe_cache orelse return;
+        const entry = if (maybe_cache) |removed| removed.value else return;
 
         if (name) |value| {
             if (self.cache_dir) |dir| {
-                const bytes = encodeCache(self.gpa, entry.value) catch &.{};
+                self.mutex.lockUncancelable(self.io);
+                const encoded = encodeCache(self.gpa, &entry.cache);
+                self.mutex.unlock(self.io);
+                const bytes = encoded catch |err| {
+                    self.api.log.err("cannot encode the video band cache: {s}", .{@errorName(err)});
+                    entry.release();
+                    return;
+                };
                 defer self.gpa.free(bytes);
                 api.cache.save(self.io, dir, value, bytes) catch |err| {
                     self.api.log.err("cannot store the video band cache: {s}", .{@errorName(err)});
                 };
             }
         }
-        entry.value.deinit();
-        self.gpa.destroy(entry.value);
+        // Tasks still decoding into the cache keep it alive; the map reference
+        // is gone, so this may be the last one.
+        entry.release();
     }
 
     /// `sanitize_file_name(path) + f"-{size}-video-band"`.
@@ -185,27 +232,55 @@ pub const VideoBandWorker = struct {
         return self.gpa.print("{s}-{d}-video-band", .{ sanitized, size });
     }
 
-    /// The cache of `stream`, or `null` when it is not loaded.
-    pub fn cacheFor(self: *VideoBandWorker, stream: *api.VideoStream) ?*video_band.Cache {
+    /// Whether a band cache exists for `stream` (diagnostics and tests).
+    pub fn hasCache(self: *VideoBandWorker, stream: *api.VideoStream) bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        return self.caches.get(stream.uid);
+        return self.caches.contains(stream.uid);
+    }
+
+    /// `_draw_video_band`'s blit, executed under the cache lock so the worker
+    /// thread cannot rewrite a column mid-copy (and so the cache cannot be
+    /// freed while it is read).
+    pub fn blitBand(self: *VideoBandWorker, stream: *api.VideoStream, pixels: []u8, width: usize, frame_indexes: []const i64) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const entry = self.caches.get(stream.uid) orelse return;
+        video_band.blit(pixels, width, frame_indexes, &entry.cache);
     }
 
     /// `_process_task`: `stream.get_frame(frame_idx, 1, BAND_RESOLUTION)` per
     /// frame; failures are skipped, exactly like the Python `if frame is None`.
+    ///
+    /// The task owns a reference to `task.stream` (see `Task`), so the stream
+    /// cannot be destroyed while this runs; the cache entry is pinned the same
+    /// way, because `onStreamUnloaded` drops it from the map on the main thread
+    /// as soon as the user unloads the stream.
     fn processTask(self: *VideoBandWorker, task: Task) anyerror!void {
         const stream = task.stream;
+        defer {
+            _ = self.processed.fetchAdd(1, .monotonic);
+        }
+        defer stream.release();
 
         self.mutex.lockUncancelable(self.io);
-        const maybe_cache = self.caches.get(stream.uid);
+        const maybe_entry = self.caches.get(stream.uid);
+        if (maybe_entry) |entry| entry.retain();
         self.mutex.unlock(self.io);
-        const cache = maybe_cache orelse return;
+        const entry = maybe_entry orelse return;
+        defer entry.release();
 
+        var column: [video_band.column_bytes]u8 = @splat(0);
         var changed = false;
         for (task.slice()) |frame_idx| {
-            const column = cache.columnMut(@intCast(frame_idx)) orelse continue;
-            stream.getFrame(@intCast(frame_idx), 1, video_band.band_resolution, column) catch continue;
+            stream.getFrame(@intCast(frame_idx), 1, video_band.band_resolution, &column) catch continue;
+            // Copy under the lock: the widget paints from the same cache, and
+            // `saveAndDrop` may encode it.
+            self.mutex.lockUncancelable(self.io);
+            const dst = entry.cache.columnMut(@intCast(frame_idx));
+            if (dst) |slice| @memcpy(slice, &column);
+            self.mutex.unlock(self.io);
+            if (dst == null) continue;
             changed = true;
         }
         if (!changed) return;
@@ -215,7 +290,7 @@ pub const VideoBandWorker = struct {
         defer self.gpa.free(name);
         if (self.cache_dir) |dir| {
             self.mutex.lockUncancelable(self.io);
-            const bytes = encodeCache(self.gpa, cache) catch {
+            const bytes = encodeCache(self.gpa, &entry.cache) catch {
                 self.mutex.unlock(self.io);
                 return;
             };
@@ -225,6 +300,12 @@ pub const VideoBandWorker = struct {
                 self.api.log.err("cannot store the video band cache: {s}", .{@errorName(err)});
             };
         }
+    }
+
+    /// Drop hook of the queue: a task that is thrown away without being
+    /// processed still owns its stream reference.
+    fn dropTask(_: *VideoBandWorker, task: Task) void {
+        task.stream.release();
     }
 };
 
@@ -392,8 +473,7 @@ pub const VideoPreview = struct {
 
         // Reset the reused buffer so frames without a cached column stay black.
         @memset(self.pixels, 0);
-        const cache = self.worker.cacheFor(stream);
-        video_band.blit(self.pixels, width, frame_indexes, cache);
+        self.worker.blitBand(stream, self.pixels, width, frame_indexes);
 
         for (self.argb, 0..) |*dst, index| {
             const src = index * 3;
@@ -491,4 +571,207 @@ test "an empty band cache is entirely uncached" {
     const uncached = try cache.uncachedFrames(gpa);
     defer gpa.free(uncached);
     try testing.expectEqualSlices(usize, &.{ 0, 1, 2, 3 }, uncached);
+}
+
+/// Absolute path of a file inside a `std.testing.tmpDir`, owned by the caller.
+fn fixturePath(dir: Io.Dir, gpa: Allocator, name: []const u8) ![]u8 {
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const base_len = try dir.realPath(testing.io, &buffer);
+    const relative = try std.fmt.bufPrint(buffer[base_len..], "/{s}", .{name});
+    return gpa.dupe(u8, buffer[0 .. base_len + relative.len]);
+}
+
+/// Everything a `VideoBandWorker` needs: an `Api` with a real `VideoApi`
+/// (the worker decodes through `api.VideoStream.getFrame`) and a dispatcher
+/// the test drives by hand.
+const BandFixture = struct {
+    config: @import("cfg").Config,
+    queue: util.QueueDispatcher,
+    api: api.Api,
+    notifier: *Notifier = undefined,
+    worker: VideoBandWorker = undefined,
+    worker_started: bool = false,
+
+    fn init(self: *BandFixture) !void {
+        self.config = try @import("cfg").Config.init(testing.allocator, testing.io);
+        errdefer self.config.deinit();
+        self.queue = .init(testing.allocator, testing.io);
+        errdefer self.queue.deinit();
+        try self.api.init(.{
+            .gpa = testing.allocator,
+            .io = testing.io,
+            .args = .{},
+            .cfg = &self.config,
+            .dispatcher = self.queue.dispatcher(),
+            .cache_dir = null,
+        });
+        errdefer self.api.deinit();
+        self.notifier = try Notifier.create(testing.allocator, self.queue.dispatcher());
+        self.worker = VideoBandWorker.init(testing.allocator, testing.io, &self.api, null, self.notifier);
+    }
+
+    /// Starts the worker thread (the tests that only drive `processTask` by
+    /// hand do not).
+    fn start(self: *BandFixture) !void {
+        try self.worker.start();
+        self.worker_started = true;
+    }
+
+    /// Initializes the queue without running its thread.
+    fn prepare(self: *BandFixture) void {
+        self.worker.prepare();
+    }
+
+    /// Connects the worker to the stream signals, like `VideoPreview.create`.
+    fn connect(self: *BandFixture) !void {
+        try self.api.video.stream_loaded.connect(testing.allocator, &self.worker, VideoBandWorker.onStreamLoaded);
+        try self.api.video.stream_unloaded.connect(testing.allocator, &self.worker, VideoBandWorker.onStreamUnloaded);
+    }
+
+    fn disconnect(self: *BandFixture) void {
+        self.api.video.stream_loaded.disconnect(&self.worker, VideoBandWorker.onStreamLoaded);
+        self.api.video.stream_unloaded.disconnect(&self.worker, VideoBandWorker.onStreamUnloaded);
+    }
+
+    fn deinit(self: *BandFixture) void {
+        if (self.worker_started) self.worker.stop();
+        self.worker.deinit();
+        // The worker posted repaint notifications: run them so the notifier
+        // drops the references they own.
+        _ = self.queue.drain();
+        self.notifier.release();
+        self.api.deinit();
+        self.queue.deinit();
+        self.config.deinit();
+    }
+
+    /// Loads the committed media sample into the video API and drains the
+    /// dispatcher until the stream finished loading.
+    fn loadSample(self: *BandFixture) !*api.VideoStream {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const data = try Io.Dir.cwd().readFileAlloc(testing.io, "src/media/testdata/sample.mkv", testing.allocator, .limited(1 << 22));
+        defer testing.allocator.free(data);
+        const path = try fixturePath(tmp.dir, testing.allocator, "sample.mkv");
+        defer testing.allocator.free(path);
+        try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = path, .data = data });
+
+        _ = try self.api.video.loadStream(path, true);
+        const stream = self.api.video.currentStream() catch return error.LoadFailed;
+        try self.waitUntil(stream, 20);
+        return stream;
+    }
+
+    fn waitUntil(self: *BandFixture, stream: *api.VideoStream, seconds: u32) !void {
+        const started = Io.Timestamp.now(testing.io, .awake);
+        while (!stream.isReady() and !stream.hasFailed()) {
+            _ = self.queue.drain();
+            if (started.durationTo(Io.Timestamp.now(testing.io, .awake)).toSeconds() > seconds) {
+                return error.TimedOut;
+            }
+            Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
+    }
+};
+
+test "a band task keeps its stream alive past an unload" {
+    // `unload-audio`/`reload` (and quitting) drop the stream while the band
+    // thread may still be decoding from it. Before the fix the task held a raw
+    // pointer the manager freed, so `processTask` decoded from (and wrote into
+    // memory owned by) destroyed objects.
+    var f: BandFixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.prepare();
+    try f.connect();
+    defer f.disconnect();
+
+    const stream = try f.loadSample();
+    try testing.expect(stream.isReady());
+    try testing.expect(f.worker.hasCache(stream));
+
+    // A task the worker thread already picked up (the race window). The queue
+    // still holds the real tasks for the whole sample.
+    var task: Task = .{ .stream = stream };
+    task.frames[0] = 0;
+    task.len = 1;
+    stream.retain();
+    const queued = f.worker.worker.pendingCount();
+    try testing.expect(queued > 0);
+
+    // Unload: drops the queued tasks (releasing their references), the cache,
+    // and finally the manager's own reference. Only `task` pins the stream.
+    const uid = stream.uid;
+    f.api.video.unloadStream(uid);
+    try testing.expectEqual(@as(usize, 0), f.worker.worker.pendingCount());
+    try testing.expect(!f.worker.hasCache(stream));
+    try testing.expect(!f.api.video.hasCurrentStream());
+    try testing.expectEqual(@as(u32, 1), stream.refs.load(.acquire));
+
+    // The in-flight task still runs to completion: the stream is alive, and
+    // since its cache is gone the decode is skipped instead of writing into
+    // freed pixels.
+    try f.worker.processTask(task);
+    try testing.expectEqual(@as(u32, 1), f.worker.processed.load(.acquire));
+    // `processTask` released the task's reference; the stream is freed here
+    // (the testing allocator fails the test on a leak).
+}
+
+test "a pinned band cache survives being dropped from the map" {
+    // W1b: `processTask` writes into the cache after releasing the queue
+    // mutex, while `onStreamUnloaded` may remove (and destroy) it.
+    var f: BandFixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.prepare();
+    try f.connect();
+    defer f.disconnect();
+
+    const stream = try f.loadSample();
+    try testing.expect(f.worker.hasCache(stream));
+
+    // Pin the entry the way `processTask` does, then unload the stream.
+    const entry = f.worker.caches.get(stream.uid).?;
+    entry.retain();
+    const uid = stream.uid;
+    f.api.video.unloadStream(uid);
+    try testing.expect(!f.worker.hasCache(stream));
+
+    // The pixels are still the pinned ones (the map reference is gone, the
+    // entry is not freed yet).
+    try testing.expectEqual(@as(usize, 48 * video_band.column_bytes), entry.cache.pixels.len);
+    const column = entry.cache.columnMut(0).?;
+    column[0] = 0x7F;
+
+    // Release order does not matter: the last reference frees the entry.
+    entry.release();
+}
+
+test "loading and unloading while the band worker decodes does not crash" {
+    // The end-to-end interleaving the user hits with `reload`/`unload-audio`:
+    // a running worker thread, tasks queued for the whole sample, and the
+    // stream dropped from under them. Repeated because the race window moves.
+    var f: BandFixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.start();
+    try f.connect();
+    defer f.disconnect();
+
+    var round: usize = 0;
+    while (round < 100) : (round += 1) {
+        const stream = try f.loadSample();
+        try testing.expect(f.worker.hasCache(stream));
+        const uid = stream.uid;
+
+        // Vary the moment of the unload: before the worker picked up the
+        // first task, in the middle of a decode, or after a few frames.
+        Io.sleep(testing.io, .fromMilliseconds(@intCast(round % 4)), .awake) catch {};
+        f.api.video.unloadStream(uid);
+        try testing.expect(!f.api.video.hasCurrentStream());
+    }
+
+    // Every stream is gone and every reference was dropped (the testing
+    // allocator reports a leak otherwise).
+    try testing.expectEqual(@as(usize, 0), f.api.video.streams().len);
 }
