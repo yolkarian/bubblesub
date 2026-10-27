@@ -89,6 +89,32 @@ const Startup = struct {
 
 var startup: ?*Startup = null;
 
+/// The running application, so the signal handler below can stop it. GTK keeps
+/// no global list of applications (the Python program had the same problem with
+/// `QApplication.quit`).
+var running_application: ?*c.GtkApplication = null;
+
+/// `GSourceFunc` for SIGINT/SIGTERM (see [`gUnixSignalAdd`]): quits the GTK
+/// loop so the regular shutdown path runs — `g_application_run` returns, the
+/// configuration is saved and the panels are torn down. Without it, SIGTERM
+/// kills the process outright, which is what a container stop does.
+fn onQuitSignal(_: ?*anyopaque) callconv(.c) c.gboolean {
+    if (running_application) |application| c.g_application_quit(@ptrCast(application));
+    return gtk.SOURCE_REMOVE;
+}
+
+/// `g_unix_signal_add` from `glib-unix.h`, which the translated GTK header does
+/// not include (the app is Linux-only, and the symbol lives in libglib).
+extern fn g_unix_signal_add(
+    signum: c.gint,
+    handler: *const fn (?*anyopaque) callconv(.c) c.gboolean,
+    user_data: ?*anyopaque,
+) c.guint;
+
+fn gUnixSignalAdd(signum: c.gint, handler: *const fn (?*anyopaque) callconv(.c) c.gboolean) c.guint {
+    return g_unix_signal_add(signum, handler, null);
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -149,8 +175,16 @@ fn runGtk(state: *Startup) !c_int {
     _ = gtk.connect(application, "activate", onActivate, state);
     _ = gtk.connect(application, "shutdown", onShutdown, state);
 
+    // A container stops the editor with SIGTERM; turn both termination signals
+    // into `g_application_quit` so the configuration is saved and the media
+    // threads are joined instead of the process dying mid-write.
+    running_application = application;
+    _ = gUnixSignalAdd(@intFromEnum(std.posix.SIG.INT), onQuitSignal);
+    _ = gUnixSignalAdd(@intFromEnum(std.posix.SIG.TERM), onQuitSignal);
+
     var argvv = [_:null]?[*:0]const u8{"bubblesub"};
     const status = c.g_application_run(@ptrCast(application), 1, @ptrCast(&argvv));
+    running_application = null;
 
     // `save_config()` after the loop, then tear everything down.
     saveConfig(state);

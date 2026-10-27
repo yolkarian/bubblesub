@@ -1,4 +1,20 @@
+# Zig workflow: build and test directly, or through Docker.
+#
+#   just build     # docker images (dev, tests, release binary)
+#   just test      # unit tests in the tests image
+#   just run       # the editor in the tests image, with the host's X11/PulseAudio
+#   just docs      # regenerate docs/doc.md
+
+# Native builds need Zig 0.17 and the GTK/mpv/ffms2/enchant/libass dev packages
+# (see README.md); everything below runs inside the dev container instead.
+zig-build:
+    docker run --rm -v $(pwd):/bubblesub -w /bubblesub bubblesub-dev zig build -Doptimize=ReleaseSafe
+
+zig-test:
+    docker run --rm -v $(pwd):/bubblesub -w /bubblesub bubblesub-dev zig build test
+
 build:
+    docker build . --target base -t bubblesub-dev -f docker/Dockerfile
     docker build . --target bubblesub -t bubblesub -f docker/Dockerfile
     docker build . --target tests -t bubblesub-tests -f docker/Dockerfile
 
@@ -21,9 +37,10 @@ run:
         --rm -it bubblesub
     # pactl unload-module module-native-protocol-unix
 
-mypy:
-    uv run scripts/run_mypy
-assets:
-    uv run scripts/generate_assets
+# Regenerates docs/doc.md in the source tree (`src/doc_main.zig`).
 docs:
-    uv run scripts/generate_documentation
+    docker run --rm -v $(pwd):/bubblesub -w /bubblesub bubblesub-dev zig build docs
+
+# `zig fmt` over everything the build compiles.
+fmt:
+    docker run --rm -v $(pwd):/bubblesub -w /bubblesub bubblesub-dev zig fmt --check build.zig src examples

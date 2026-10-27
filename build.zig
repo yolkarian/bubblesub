@@ -174,4 +174,24 @@ pub fn build(b: *std.Build) void {
     run_cmd.step.dependOn(b.getInstallStep());
     run_cmd.addPassthruArgs();
     b.step("run", "Run bubblesub").dependOn(&run_cmd.step);
+
+    // Documentation: `src/doc_main.zig` renders `docs/doc.md` from the
+    // built-in hotkeys and `cmd.all` (port of `scripts/generate_documentation`).
+    // The generator writes a build-cache file which is then copied back into
+    // the source tree, so `zig build docs` updates the committed file in place
+    // and leaves it untouched when it is already current.
+    const docs_mod = b.createModule(.{
+        .root_source_file = b.path("src/doc_main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    for (mods) |spec| docs_mod.addImport(spec.name, registry.get(spec.name).?);
+    const docs_exe = b.addExecutable(.{ .name = "gen_docs", .root_module = docs_mod });
+    const docs_run = b.addRunArtifact(docs_exe);
+    const docs_out = docs_run.addOutputFileArg("doc.md");
+    const docs_install = b.addUpdateSourceFiles();
+    docs_install.addCopyFileToSource(docs_out, "docs/doc.md");
+    b.step("docs", "Regenerate docs/doc.md from the hotkeys and commands")
+        .dependOn(&docs_install.step);
 }

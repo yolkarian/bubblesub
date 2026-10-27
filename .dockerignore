@@ -1,2 +1,11 @@
-/.*_cache
+# Only what the Dockerfile copies is needed: the build files, the sources and
+# the docs generator's templates. Keep the build artifacts and VCS data out so
+# the image build starts from a clean tree.
 /.git
+/.github
+/.*_cache
+.zig-cache
+zig-out
+zig-pkg
+/data
+/build

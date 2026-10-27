@@ -1,13 +1,13 @@
 ## Cheat sheet
 
-- To install development dependencies:
+- To build and run the editor natively:
     ```
-    uv sync --dev
+    zig build -Doptimize=ReleaseSafe
+    ./zig-out/bin/bubblesub
     ```
-- To run from a venv:
-    ```
-    uv run bubblesub
-    ```
+    You need Zig 0.17 and the development packages listed in
+    [README.md](README.md) (GTK 4.10+, libmpv, ffms2, libass, enchant-2,
+    libepoxy).
 
 - To run via Docker:
     ```
@@ -20,33 +20,72 @@
 
 ## Dev stuff
 
-- To run tests:
+- To run the tests:
     ```
     just build
     just test
     ```
+    That builds the `tests` image, which runs `zig build test` (every module's
+    unit tests) and then a headless smoke run of the real binary: it starts
+    under Xvfb, has to survive four seconds and has to exit with status 0 on
+    SIGTERM.
 
-- To run type checks:
-    ```
-    just mypy
-    ````
+    Locally the same is `zig build test`, or one module at a time:
+    `zig build test-fmt`, `zig build test-cmd`, ...; `zig build test
+    -Dtest-filter="event list"` narrows it down to matching test names.
 
-- To generate themes and icons:
+- To format the code:
     ```
-    just assets
+    zig fmt build.zig src examples
     ```
 
 - To generate documentation:
     ```
     just docs
     ```
+    (`zig build docs`) rewrites `docs/doc.md` from the built-in hotkeys and the
+    command catalogue; `zig build test-cmd` fails when the committed file and
+    the generator disagree, so run it after adding a command or a hotkey.
 
-## Pre-commit
+## Module layout
 
-To enable pre-commit hooks which will run linters and formatters before each
-commit, install [pre-commit](https://github.com/pre-commit/pre-commit):
+The Zig sources mirror the packages of the Python original. Every module is a
+separate compilation root (`src/<module>/root.zig`) with its own dependencies
+and its own `test-<module>` step, declared in `build.zig` (`mods`):
 
-```
-pip install --user pre-commit
-pre-commit install
-```
+| Module | Contents | Was |
+|:--|:--|:--|
+| `util` | signals, dispatchers, time codes, expressions | `util.py`, `errors.py` |
+| `fmt` | ASS model/reader/writer, WAV writer | `ass_parser`, `fmt/wav.py` |
+| `ass_tags` | override-tag parser and composer | `ass_tag_parser` |
+| `cfg` | options, hotkeys, menus, YAML | `cfg/` |
+| `media` | ffms2, FFT/spectrogram, libass, PNG | `ffms2`/`numpy`/`ass_renderer` usage |
+| `spell` | enchant-2 | `spell_check/` |
+| `api` | subtitles, undo, playback, GUI hooks, caches | `api/` |
+| `cmd` | built-in commands | `cmd/` |
+| `ui` | GTK 4 front-end | `ui/` |
+| `plugin` | plugin host and C ABI | `pluginbase` + `api/cmd.py` |
+
+Rules of thumb, the same ones the Python program followed:
+
+- `util` depends on nothing, `ui` depends on `api` and `cmd`, and `cmd` and the
+  plugin API go through `api` instead of touching the UI. No module imports a
+  module that is above it in `build.zig`'s `mods` list.
+- One file per Python module, keeping the file names; the mapping is listed in
+  each module's `root.zig` doc comment.
+- C libraries are translated into their own Zig modules by `build.zig`
+  (`c_gtk`, `c_mpv`, `c_ffms`, `c_enchant`, `c_ass`); the headers live in
+  `src/c/`. Function-like C macros are not translated — call the underlying
+  function.
+- Doc comments (`///`, `//!`) replace docstrings. Errors carry no message:
+  where the Python code raised a user-facing exception, return an error and
+  record the text through the module's diagnostics (see `cfg/base.zig`).
+- Tests are `test` blocks in the module they cover, and they must stay
+  headless (`zig build test-ui` runs without a display).
+
+## Plugin development
+
+The ABI is a plain C interface ([`src/plugin/bubblesub_plugin.h`](src/plugin/bubblesub_plugin.h));
+[`examples/plugin`](examples/plugin) is a complete Zig plugin and
+`src/plugin/testdata/c_plugin.c` a C one. `zig build test-plugin` builds both
+and runs them against the host, so it doubles as the ABI's regression test.

@@ -1,5 +1,5 @@
 <p align='center'>
-    <img src='bubblesub/ui/assets/bubblesub-textured.png' alt='logo' width='50%'/>
+    <img src='docs/logo.png' alt='logo' width='50%'/>
 </p>
 
 <p align='center'>
@@ -14,7 +14,7 @@
 
 ## Features
 
-- **Python - easily extend it however you want**
+- **Zig - native, plugin API over a C ABI**
 - Video preview
 - Audio preview (spectrogram)
 - Video band for quick assessment of scene boundaries
@@ -39,31 +39,50 @@
 ## Installation
 
 - Install system dependencies
-    - Python 3.9
+    - [Zig](https://ziglang.org) 0.17
+    - [`GTK`](https://gtk.org) 4.10 or newer
     - [`libmpv`](https://github.com/mpv-player/mpv.git)
     - [`ffms`](https://github.com/FFMS/ffms2)
-    - [`fftw`](https://github.com/FFTW/fftw3) (`pip install cython` first)
-    - `Qt5` bindings
+    - [`libass`](https://github.com/libass/libass)
+    - `enchant-2` (spell checking)
+    - `libepoxy` (OpenGL dispatch for the video preview)
+
+  On Debian/Ubuntu, install Zig from [ziglang.org](https://ziglang.org/download/)
+  and the libraries with:
+
+  ```
+  sudo apt-get install libgtk-4-dev libmpv-dev libffms2-dev libass-dev \
+      libenchant-2-dev libepoxy-dev
+  ```
+
 - Clone the repository: `git clone https://github.com/bubblesub/bubblesub`
 - Enter its directory: `cd bubblesub`
-- Install `bubblesub`: `pip install --user .`
-- Run bubblesub: `python3 -m bubblesub` or simply `bubblesub`
+- Build it: `zig build -Doptimize=ReleaseSafe`
+- Run bubblesub: `./zig-out/bin/bubblesub`
 
-If you want to simplify `bubblesub` installation, look at our [Dockerfile](Dockerfile).
-You will find what dependencies are needed, how to install them and how to run 
-our tests.
+If you want to simplify `bubblesub` installation, look at our
+[Dockerfile](docker/Dockerfile). You will find what dependencies are needed,
+how to install them and how to run our tests. The `justfile` wraps the usual
+commands:
+
+```
+just build   # docker images: dev, tests and the release binary
+just run     # run the editor from the release image
+just test    # run the tests in the tests image
+```
 
 ## Documentation
 
 #### Default hotkeys and commands
 
-Please see [this file](docs/doc.md).
+Please see [this file](docs/doc.md). It is generated from the built-in hotkeys
+and the command catalogue with `zig build docs` (`just docs`).
 
 #### API
 
-For the API documentation, for now please consult the docstrings in the
-`bubblesub.api` module. In the future, if bubblesub experiences a boost in
-popularity, this might be improved.
+For the API documentation, please consult the doc comments in `src/api/`.
+The plugin ABI is documented in
+[`src/plugin/bubblesub_plugin.h`](src/plugin/bubblesub_plugin.h).
 
 #### Configuration and plugins
 
@@ -104,6 +123,50 @@ plugins can be written in any language that can build a shared library:
   built like any other shared library (see
   `src/plugin/testdata/c_plugin.c` for a complete example).
 
+#### Architecture
+
+The Zig sources mirror the packages of the Python original, one module per
+package, each with its own compilation root (`src/<module>/root.zig`) and its
+own `test-<module>` build step:
+
+| Zig module | What it does | Python counterpart |
+|:--|:--|:--|
+| `util` | signals, dispatchers, time codes, expressions, small helpers | `util.py`, `errors.py` |
+| `fmt` | ASS file model and reader/writer, WAV writer | `ass_parser`, `fmt/wav.py` |
+| `ass_tags` | ASS override-tag parser/composer | `ass_tag_parser`, `ass_util.py` |
+| `cfg` | `options.yaml`, `hotkeys.conf`, `menu.conf`, the YAML reader | `cfg/`, `data.py` |
+| `media` | ffms2 decoding, FFT/spectrogram, video band, libass rendering, PNG | `ffms2`, `numpy`/`pyfftw`, `ass_renderer`, `PIL` usage |
+| `spell` | enchant-2 spell checker | `spell_check/` |
+| `api` | program state: subtitles, undo, playback, GUI hooks, caches | `api/` |
+| `cmd` | every built-in command | `cmd/` |
+| `ui` | GTK 4 front-end | `ui/` (Qt5) |
+| `plugin` | shared-library plugin host and C ABI | `pluginbase` + `api/cmd.py` |
+
+The dependency direction is the Python one: `cmd` and the plugin API talk to
+`api`, the `ui` drives both and never the other way round, and everything
+below rests on `util`.
+
+## Development
+
+- Build: `zig build`
+- Run the tests: `zig build test` (or a single module:
+  `zig build test-cmd`)
+- Regenerate the documentation: `zig build docs`
+- Format: `zig fmt build.zig src examples`
+- Run the editor under a virtual X server:
+
+  ```
+  Xvfb :99 -screen 0 1600x1000x24 &
+  DISPLAY=:99 ./zig-out/bin/bubblesub path/to/your.ass
+  ```
+
+  The Docker `tests` target does this headlessly (`docker build --target tests
+  -t bubblesub-tests -f docker/Dockerfile .` then `docker run --rm
+  bubblesub-tests`): it runs the unit tests and a smoke run that checks the
+  editor starts, survives four seconds and exits cleanly on SIGTERM.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the module layout and conventions.
+
 ## Questions
 
 1. I want to report a bug.
@@ -125,7 +188,7 @@ plugins can be written in any language that can build a shared library:
     You can find a Windows build for bubblesub [here](https://github.com/Luni-4/bubblesub/tree/windows).  
     I don't maintain it, so please contact the current developer if you find some issue.
 
-5. Versioning? PyPI?
+5. Versioning? Package managers?
 
     I don't say no, maybe in the future, if the project gets more popular.
     For now, `git master` is the way to go.
