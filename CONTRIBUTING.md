@@ -6,8 +6,7 @@
     ./zig-out/bin/bubblesub
     ```
     You need Zig 0.17 and the development packages listed in
-    [README.md](README.md) (GTK 4.10+, libmpv, ffms2, libass, enchant-2,
-    libepoxy).
+    [README.md](README.md).
 
 - To run via Docker:
     ```
@@ -55,28 +54,35 @@ and its own `test-<module>` step, declared in `build.zig` (`mods`):
 
 | Module | Contents | Was |
 |:--|:--|:--|
-| `util` | signals, dispatchers, time codes, expressions | `util.py`, `errors.py` |
-| `fmt` | ASS model/reader/writer, WAV writer | `ass_parser`, `fmt/wav.py` |
+| `util` | signals, dispatchers, time codes, expressions, regex (PCRE2) and Unicode (GLib) helpers | `util.py`, `errors.py` |
+| `fmt` | ASS model/reader/writer, WAV writer (libsndfile) | `ass_parser`, `fmt/wav.py` |
 | `ass_tags` | override-tag parser and composer | `ass_tag_parser` |
-| `cfg` | options, hotkeys, menus, YAML | `cfg/` |
-| `media` | ffms2, FFT/spectrogram, libass, PNG | `ffms2`/`numpy`/`ass_renderer` usage |
+| `cfg` | options, hotkeys, menus, YAML (libyaml) | `cfg/` |
+| `media` | ffms2, FFT (FFTW), libass rendering (pixman, libswscale), PNG (libpng) | `ffms2`/`numpy`/`ass_renderer` usage |
 | `spell` | enchant-2 | `spell_check/` |
 | `api` | subtitles, undo, playback, GUI hooks, caches | `api/` |
 | `cmd` | built-in commands | `cmd/` |
-| `ui` | GTK 4 front-end | `ui/` |
+| `ui` | GTK 4 front-end, neovim RPC (msgpack-c) | `ui/` |
 | `plugin` | plugin host and C ABI | `pluginbase` + `api/cmd.py` |
 
 Rules of thumb, the same ones the Python program followed:
 
-- `util` depends on nothing, `ui` depends on `api` and `cmd`, and `cmd` and the
-  plugin API go through `api` instead of touching the UI. No module imports a
-  module that is above it in `build.zig`'s `mods` list.
+- `util` depends on no other module, `ui` depends on `api` and `cmd`, and
+  `cmd` and the plugin API go through `api` instead of touching the UI. No
+  module imports a module that is above it in `build.zig`'s `mods` list.
 - One file per Python module, keeping the file names; the mapping is listed in
   each module's `root.zig` doc comment.
+- What a C library provides is called directly, not reimplemented: the Zig
+  code only adds the glue the Python semantics need (where the original used
+  `pyyaml`, `re`, `pyfftw`, `Pillow` or `pynvim`, the port calls libyaml,
+  PCRE2, FFTW, libpng or msgpack-c).
 - C libraries are translated into their own Zig modules by `build.zig`
-  (`c_gtk`, `c_mpv`, `c_ffms`, `c_enchant`, `c_ass`); the headers live in
-  `src/c/`. Function-like C macros are not translated — call the underlying
-  function.
+  (`c_gtk`, `c_glib`, `c_pcre2`, `c_yaml`, `c_ffms`, `c_ass`, ...); the headers
+  live in `src/c/`. Function-like C macros are not translated — call the
+  underlying function. When translate-c cannot process a header, the
+  header in `src/c/` declares the needed subset instead (`fftw.h`), and
+  mistranslated inline helpers are avoided in favour of exported functions
+  (msgpack-c's `msgpack_pack_object`).
 - Doc comments (`///`, `//!`) replace docstrings. Errors carry no message:
   where the Python code raised a user-facing exception, return an error and
   record the text through the module's diagnostics (see `cfg/base.zig`).

@@ -47,13 +47,24 @@
     - `enchant-2` (spell checking)
     - `libepoxy` (OpenGL dispatch for the video preview)
     - an SVG loader for GdkPixbuf (`librsvg`) for the symbolic icons
+    - [`libyaml`](https://pyyaml.org/wiki/LibYAML) (configuration files)
+    - [`PCRE2`](https://www.pcre.org) (search and replace)
+    - [`FFTW`](https://www.fftw.org) 3, single precision (spectrogram)
+    - [`libpng`](http://www.libpng.org) (screenshots)
+    - [`libsndfile`](https://libsndfile.github.io/libsndfile/) (audio samples)
+    - `libswscale` from FFmpeg and [`pixman`](https://pixman.org) (subtitles
+      burnt into screenshots and the style preview)
+    - [`msgpack-c`](https://github.com/msgpack/msgpack-c) (the neovim-backed
+      vim mode)
 
   On Debian/Ubuntu, install Zig from [ziglang.org](https://ziglang.org/download/)
   and the libraries with:
 
   ```
   sudo apt-get install libgtk-4-dev libmpv-dev libffms2-dev libass-dev \
-      libenchant-2-dev libepoxy-dev librsvg2-common
+      libenchant-2-dev libepoxy-dev librsvg2-common libyaml-dev libpcre2-dev \
+      libfftw3-dev libpng-dev libsndfile1-dev libswscale-dev libpixman-1-dev \
+      libmsgpack-c-dev
   ```
 
 - Clone the repository: `git clone https://github.com/bubblesub/bubblesub`
