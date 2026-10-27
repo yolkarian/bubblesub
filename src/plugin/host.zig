@@ -48,6 +48,10 @@ const Pts = cmd_mod.common.Pts;
 /// (`Config.root_dir / "scripts"` in the Python code).
 pub const scripts_dir_name = "scripts";
 
+/// Largest plugin file accepted (a plugin is a small shared library; the limit
+/// keeps a runaway `readFileAlloc` from eating the address space).
+const max_plugin_size: usize = 64 * 1024 * 1024;
+
 /// Options of [`Host.create`].
 pub const Options = struct {
     /// Directory scanned for `*.so` files instead of
@@ -78,11 +82,10 @@ const MenuDecl = struct {
     cmdline: []const u8,
 };
 
-/// A loaded plugin: its library, the arena owning every copy of its
-/// description, and the commands/menu entries it registered.
+/// A loaded plugin: the arena owning every copy of its description, and the
+/// commands/menu entries it registered.
 const Plugin = struct {
     arena: std.heap.ArenaAllocator,
-    lib: std.DynLib,
     /// `bubblesub_plugin_unload`, when the library exports it (`on_unload`).
     unload: ?abi.UnloadFn,
     /// File name without the extension; used in log messages (Python module
@@ -91,10 +94,10 @@ const Plugin = struct {
     commands: std.ArrayListUnmanaged(*PluginCommand) = .empty,
     menu_decls: std.ArrayListUnmanaged(MenuDecl) = .empty,
 
-    /// Closes the library and frees everything, including the description
-    /// copies. The caller must have removed the commands from the registry.
-    fn destroy(self: *Plugin, gpa: Allocator) void {
-        self.lib.close();
+    /// Frees the arena, the command descriptions and the menu declarations.
+    /// The caller must have removed the commands from the registry and run the
+    /// unload hook.
+    fn freeData(self: *Plugin, gpa: Allocator) void {
         self.arena.deinit();
         gpa.destroy(self);
     }
@@ -110,6 +113,19 @@ pub const Host = struct {
     /// configuration root on every reload (owned when set).
     scripts_dir: ?[]const u8 = null,
     plugins: std.ArrayListUnmanaged(*Plugin) = .empty,
+    /// Whether [`reload`] must run again before any other host entry point
+    /// (set when `reload-cmds` was requested from inside a plugin command —
+    /// see [`reload`]).
+    reload_pending: bool = false,
+    /// Nesting depth of plugin command execution; see [`reload`].
+    plugin_call_depth: u32 = 0,
+    /// Monotonic counter making every private library copy uniquely named.
+    load_counter: usize = 0,
+    /// Whether a deferred reload is already queued with the dispatcher.
+    reload_scheduled: bool = false,
+    /// Set by [`destroy`]: a deferred reload that fires afterwards does
+    /// nothing.
+    destroyed: bool = false,
     /// Root of the plugin menu; `children` are the entries the `!plugins!`
     /// placeholder expands to.
     root: cfg.MenuItem = .{ .type = .submenu },
@@ -190,8 +206,10 @@ pub const Host = struct {
 
     /// Unloads every plugin (running the unload hooks) and frees the host.
     pub fn destroy(self: *Host) void {
+        self.destroyed = true;
         self.unloadAll();
         self.plugins.deinit(self.gpa);
+        // The libraries stay mapped (see [`openPrivate`]).
         self.clearMenu();
         self.clearRegistrationError();
         for (&self.call_arenas) |*arena| arena.deinit();
@@ -215,9 +233,67 @@ pub const Host = struct {
     /// Rescans the plugin directory: unloads the current plugins, loads the
     /// libraries found (sorted by file name) and registers their commands and
     /// menu items. Errors are logged and never abort the scan.
+    ///
+    /// Calling this while plugin code is on the stack (`reload-cmds` from a
+    /// plugin command, or from a command line the plugin ran through
+    /// `hostRunCmdline`) would unload the library that is currently
+    /// executing and free the `api.Command` the command runner is using. The
+    /// rescan is therefore deferred to the dispatcher: it runs after the
+    /// command line finished, when no plugin frame is live. The commands of
+    /// the rest of a `runCmdlineSync` batch stay valid in the meantime.
     pub fn reload(self: *Host) void {
-        self.unloadAll();
+        if (self.plugin_call_depth > 0) {
+            // Nothing was unloaded yet: the commands and menu entries of the
+            // currently loaded plugins are still valid, so the registry (which
+            // `reload-cmds` just emptied) is refilled from them right away and
+            // the rest of the command line keeps working. The rescan itself —
+            // the only part that frees plugin code — waits for the dispatcher.
+            self.registerCommands() catch |err| {
+                self.api.log.err("problem registering the plugin commands: {s}", .{@errorName(err)});
+            };
+            self.rebuildMenu() catch |err| {
+                self.api.log.err("problem building the plugin menu: {s}", .{@errorName(err)});
+            };
+            self.requestDeferredReload();
+            return;
+        }
+        self.reloadNow();
+    }
 
+    /// Queues one [`reloadNow`] on the main loop for a reload requested from
+    /// inside a plugin call. Repeated requests coalesce.
+    fn requestDeferredReload(self: *Host) void {
+        self.reload_pending = true;
+        if (self.reload_scheduled) return;
+        self.reload_scheduled = true;
+        self.api.dispatcher.call(self.gpa, Host.runDeferredReload, .{self}) catch |err| {
+            self.reload_scheduled = false;
+            self.reload_pending = false;
+            self.api.log.err("cannot schedule the plugin reload: {s}", .{@errorName(err)});
+        };
+    }
+
+    fn runDeferredReload(self: *Host) void {
+        self.reload_scheduled = false;
+        if (self.destroyed) return;
+        const pending = self.reload_pending;
+        self.reload_pending = false;
+        // Another plugin command may have started between the request and this
+        // dispatch; defer again rather than unloading code on the stack.
+        if (self.plugin_call_depth > 0) {
+            if (pending) self.requestDeferredReload();
+            return;
+        }
+        self.reloadNow();
+        // The command registry was already rebuilt (and `commands_loaded`
+        // emitted) when the reload was requested; the menu entries only exist
+        // now, so let the UI rebuild its menus a second time.
+        self.api.cmd.commands_loaded.emit({});
+    }
+
+    fn reloadNow(self: *Host) void {
+        self.reload_pending = false;
+        self.unloadAll();
         const dir_path = self.scriptsPath() catch {
             self.api.log.err("cannot resolve the plugin directory: out of memory", .{});
             return;
@@ -246,9 +322,11 @@ pub const Host = struct {
 
     // -- unload ------------------------------------------------------------
 
-    /// Runs the unload hooks, drops the user commands and the plugin menu,
-    /// then releases the libraries. Mirrors `_unload_commands`.
+    /// Runs the unload hooks, drops the user commands and the plugin menu, then
+    /// frees the plugins. Mirrors `_unload_commands`; the libraries stay
+    /// mapped (see [`openPrivate`]).
     fn unloadAll(self: *Host) void {
+        // Hooks first: `on_unload` may still call into the host.
         for (self.plugins.items) |plugin| {
             if (plugin.unload) |unload| unload(&self.abi_host);
         }
@@ -256,7 +334,7 @@ pub const Host = struct {
         // are freed.
         self.api.cmd.unregisterOrigin(.user);
         self.clearMenu();
-        for (self.plugins.items) |plugin| plugin.destroy(self.gpa);
+        for (self.plugins.items) |plugin| plugin.freeData(self.gpa);
         self.plugins.clearRetainingCapacity();
     }
 
@@ -324,6 +402,18 @@ pub const Host = struct {
     }
 
     /// Opens one library, checks the ABI and runs its `init`.
+    ///
+    /// The library is loaded from a *private copy* of the file with a unique
+    /// name (see [`openPrivate`]). Two reasons:
+    ///
+    /// * `reload-cmds` must pick up a rebuilt `.so`, but glibc returns the
+    ///   already mapped handle for a path it has seen (the previous copy is
+    ///   still mapped — see [`openPrivate`]), so a rebuilt plugin would
+    ///   silently keep running the old code;
+    /// * the mapping must never be reused by a different plugin, which is what
+    ///   makes the stale unwind info of std.debug dangerous.
+    ///
+    /// A library that fails to load stays mapped as well, for the same reason.
     fn loadPlugin(self: *Host, dir_path: []const u8, file_name: []const u8) void {
         const name = moduleName(file_name);
         const full_path = std.fs.path.join(self.gpa, &.{ dir_path, file_name }) catch {
@@ -332,7 +422,7 @@ pub const Host = struct {
         };
         defer self.gpa.free(full_path);
 
-        var lib = std.DynLib.open(full_path) catch |err| {
+        var lib = self.openPrivate(full_path) catch |err| {
             self.logLoadFailureFmt(name, "cannot open the shared library: {s}", .{@errorName(err)});
             return;
         };
@@ -345,20 +435,17 @@ pub const Host = struct {
                     "unsupported plugin ABI version {d} (this build supports {d})",
                     .{ version, abi.ABI_VERSION },
                 );
-                lib.close();
                 return;
             }
         }
 
         const init_fn = lib.lookup(abi.InitFn, abi.init_symbol) orelse {
             self.logLoadFailureFmt(name, "the library does not export {s}", .{abi.init_symbol});
-            lib.close();
             return;
         };
         const unload_fn = lib.lookup(abi.UnloadFn, abi.unload_symbol);
 
-        const plugin = self.beginPlugin(file_name, lib, unload_fn) catch |err| {
-            lib.close();
+        const plugin = self.beginPlugin(file_name, unload_fn) catch |err| {
             self.logLoadFailure(name, if (err == error.OutOfMemory) "out of memory" else "cannot initialize the plugin");
             return;
         };
@@ -377,30 +464,29 @@ pub const Host = struct {
                 self.logLoadFailureFmt(plugin.module_name, "bubblesub_plugin_init returned {d}", .{rc});
             }
             self.clearRegistrationError();
-            plugin.destroy(self.gpa);
+            // `init` failed: it never finished loading, so its unload hook is
+            // not called (Python only ran `on_unload` for loaded modules).
+            plugin.freeData(self.gpa);
             return;
         }
         self.clearRegistrationError();
 
         self.plugins.append(self.gpa, plugin) catch |err| {
             self.logLoadFailure(plugin.module_name, if (err == error.OutOfMemory) "out of memory" else "cannot register the plugin");
-            plugin.destroy(self.gpa);
+            plugin.freeData(self.gpa);
         };
     }
 
     /// Allocates the plugin record and duplicates its names into the plugin's
-    /// arena. On failure nothing is leaked (the library stays with the
-    /// caller).
+    /// arena. On failure nothing is leaked.
     fn beginPlugin(
         self: *Host,
         file_name: []const u8,
-        lib: std.DynLib,
         unload: ?abi.UnloadFn,
     ) Allocator.Error!*Plugin {
         const plugin = try self.gpa.create(Plugin);
         plugin.* = .{
             .arena = std.heap.ArenaAllocator.init(self.gpa),
-            .lib = lib,
             .unload = unload,
             .module_name = "",
         };
@@ -411,6 +497,62 @@ pub const Host = struct {
         const alloc = plugin.arena.allocator();
         plugin.module_name = try alloc.dupe(u8, moduleName(file_name));
         return plugin;
+    }
+
+    /// `dlopen`s a private copy of `path` so every load of a plugin maps fresh
+    /// code; see [`loadPlugin`]. The copy is a uniquely named temporary file
+    /// next to the plugin (removed again right after `dlopen`, when the mapping
+    /// keeps its own reference), because glibc returns the cached handle for a
+    /// path it has already mapped.
+    ///
+    /// The returned library is never closed, not even by [`Host.destroy`]:
+    /// std.debug caches the address range of every loaded module together
+    /// with a pointer to its in-memory unwind tables, and only rescans the
+    /// modules for an address outside every known range. Once a closed
+    /// plugin's range is reused by another mapping, capturing a stack trace
+    /// (which the debug allocator does on every allocation) unwinds with the
+    /// stale tables and crashes.
+    fn openPrivate(self: *Host, path: []const u8) !std.DynLib {
+        const data = try std.Io.Dir.cwd().readFileAlloc(self.io, path, self.gpa, .limited(max_plugin_size));
+        defer self.gpa.free(data);
+
+        const counter = blk: {
+            const next = self.load_counter +% 1;
+            self.load_counter = next;
+            break :blk next;
+        };
+        const copy_path = try self.gpa.print("{s}.bubblesub-load-{d}-{d}", .{
+            path,
+            std.os.linux.getpid(),
+            counter,
+        });
+        defer self.gpa.free(copy_path);
+
+        const copy = try std.Io.Dir.createFileAbsolute(self.io, copy_path, .{ .truncate = true });
+        {
+            var buffer: [16 * 1024]u8 = undefined;
+            var writer = copy.writer(self.io, &buffer);
+            writer.interface.writeAll(data) catch |err| {
+                copy.close(self.io);
+                std.Io.Dir.deleteFileAbsolute(self.io, copy_path) catch {};
+                return err;
+            };
+            writer.interface.flush() catch |err| {
+                copy.close(self.io);
+                std.Io.Dir.deleteFileAbsolute(self.io, copy_path) catch {};
+                return err;
+            };
+        }
+        copy.close(self.io);
+
+        const path_z = try self.gpa.dupeSentinel(u8, copy_path, 0);
+        defer self.gpa.free(path_z);
+        const lib = std.DynLib.openZ(path_z) catch |err| {
+            std.Io.Dir.deleteFileAbsolute(self.io, copy_path) catch {};
+            return err;
+        };
+        std.Io.Dir.deleteFileAbsolute(self.io, copy_path) catch {};
+        return lib;
     }
 
     /// `problem loading module <name>:` followed by the reason, like the two
@@ -635,8 +777,15 @@ pub fn currentHost() ?*Host {
 
 /// `Command.run` of a plugin command: hands the run over to the plugin and
 /// maps its result to the error the command runner understands.
+///
+/// The host tracks the nesting depth so a `reload-cmds` from inside the plugin
+/// (directly, or through `hostRunCmdline`) never unloads the library whose code
+/// is executing; see [`Host.reload`].
 fn runThunk(ctx: *api.Context) anyerror!void {
     const plugin_command: *const PluginCommand = @fieldParentPtr("spec", ctx.command);
+    const host = plugin_command.host;
+    host.plugin_call_depth += 1;
+    defer host.plugin_call_depth -= 1;
     const result = plugin_command.run_fn(&plugin_command.host.abi_host, ctx);
     return switch (abi.RunResult.fromInt(result)) {
         .ok => {},
@@ -650,6 +799,11 @@ fn runThunk(ctx: *api.Context) anyerror!void {
 fn isEnabledThunk(ctx: *api.Context) bool {
     const plugin_command: *const PluginCommand = @fieldParentPtr("spec", ctx.command);
     const is_enabled = plugin_command.is_enabled_fn orelse return true;
+    const host = plugin_command.host;
+    // An `is_enabled` hook is plugin code too: it must not outlive a reload
+    // triggered from within it either.
+    host.plugin_call_depth += 1;
+    defer host.plugin_call_depth -= 1;
     return is_enabled(&plugin_command.host.abi_host, ctx) != 0;
 }
 

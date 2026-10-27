@@ -594,6 +594,136 @@ fn cmd_register(f: *Fixture) !void {
 }
 
 // ---------------------------------------------------------------------------
+// Reloading from inside a plugin command (D3)
+// ---------------------------------------------------------------------------
+
+test "reload-cmds from inside a plugin command is deferred, not executed under it" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.installCPlugin();
+    try cmd_register(&f);
+    f.host.?.reload();
+    try testing.expect(f.api.cmd.get("c-test-report") != null);
+    f.sink.clear();
+
+    // The plugin runs `reload-cmds` through `run_cmdline` and then keeps using
+    // the host. Before the fix the reload unloaded the library whose frames
+    // were on the stack (SIGSEGV / freed command spec); now it is deferred to
+    // the dispatcher, so the command completes normally.
+    try testing.expect(try f.api.cmd.runCmdlineSync("c-test-report --reload"));
+    const text = try f.logText();
+    defer testing.allocator.free(text);
+    try expectContains(text, "c-test-report: reload-cmds requested");
+    try expectContains(text, "c-test-report: debug line");
+
+    // The reload is queued, not executed yet: the plugin is still loaded and
+    // its commands are still registered.
+    try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
+    try testing.expect(f.api.cmd.get("c-test-report") != null);
+    try testing.expect(f.host.?.reload_pending);
+
+    // Draining the dispatcher performs it exactly once.
+    f.sink.clear();
+    _ = f.queue.drain();
+    try testing.expect(!f.host.?.reload_pending);
+    try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
+    try testing.expect(f.api.cmd.get("c-test-report") != null);
+    try testing.expect(f.api.cmd.get("noop") != null);
+
+    const reloaded = try f.logText();
+    defer testing.allocator.free(reloaded);
+    try expectContains(reloaded, "c-test plugin unloaded");
+    // The reloaded plugin is a fresh mapping of the library, so its own
+    // statics start from zero (the "loaded again" note of the test plugin is
+    // not expected here).
+
+    // The deferred reload also works when the plugin is reached through a
+    // batch: the rest of the batch keeps valid commands.
+    f.sink.clear();
+    try testing.expect(try f.api.cmd.runCmdlineSync("c-test-report --reload; noop"));
+    _ = f.queue.drain();
+    try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
+}
+
+test "a repeated reload request from a plugin command coalesces" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.installCPlugin();
+    try cmd_register(&f);
+    f.host.?.reload();
+    f.sink.clear();
+
+    try testing.expect(try f.api.cmd.runCmdlineSync("c-test-report --reload"));
+    try testing.expect(try f.api.cmd.runCmdlineSync("c-test-report --reload"));
+    // Two requests, one queued reload.
+    try testing.expect(f.host.?.reload_scheduled);
+    _ = f.queue.drain();
+    try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
+}
+
+/// Number of private plugin copies (`<plugin>.bubblesub-load-<pid>-<n>`)
+/// mapped into the process right now.
+fn mappedPluginCopies() !usize {
+    // `std.posix.dl_iterate_phdr` cannot take an empty error set.
+    const Error = error{Unexpected};
+    var count: usize = 0;
+    try std.posix.dl_iterate_phdr(&count, Error, struct {
+        fn callback(info: *std.posix.dl_phdr_info, _: usize, counter: *usize) Error!void {
+            const name = std.mem.span(info.name orelse return);
+            if (std.mem.indexOf(u8, name, ".bubblesub-load-") != null) counter.* += 1;
+        }
+    }.callback);
+    return count;
+}
+
+test "plugin libraries stay mapped after an unload and after the host is gone" {
+    // std.debug caches the address range of every module with a pointer into
+    // its unwind tables. A closed plugin whose range is reused by the next
+    // mapping makes every stack-trace capture (the debug allocator takes one
+    // per allocation) unwind through stale tables: a segfault, then a hang in
+    // the crash handler.
+    const before = try mappedPluginCopies();
+    {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.deinit();
+
+        try f.installCPlugin();
+        f.host.?.reload();
+        f.host.?.reload();
+        try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
+        try testing.expectEqual(before + 2, try mappedPluginCopies());
+    }
+    try testing.expectEqual(before + 2, try mappedPluginCopies());
+}
+
+test "a reload picks up a rebuilt plugin" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    // Load the example plugin, then replace the file with the C plugin (as a
+    // rebuild would) and reload: the new code must run, not the cached handle
+    // of the first `dlopen`.
+    try f.installExample();
+    f.host.?.reload();
+    try testing.expect(f.api.cmd.get("sub-swap-text-note") != null);
+    try testing.expect(f.api.cmd.get("c-test-upper") == null);
+
+    try f.tmp.dir.deleteFile(testing.io, "sub_swap.so");
+    try f.installCPlugin();
+    f.host.?.reload();
+
+    try testing.expect(f.api.cmd.get("sub-swap-text-note") == null);
+    try testing.expect(f.api.cmd.get("c-test-upper") != null);
+    try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
+}
+
+// ---------------------------------------------------------------------------
 // Broken plugins
 // ---------------------------------------------------------------------------
 

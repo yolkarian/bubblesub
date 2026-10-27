@@ -101,6 +101,16 @@ library, missing `bubblesub_plugin_init`, a different ABI version, a failing
 `init`) is reported as `problem loading module <name>:` followed by the reason,
 and the remaining plugins still load.
 
+Each load maps a private copy of the file with a name the dynamic loader has
+never seen, so a rebuilt `.so` really replaces the running code (`dlopen` would
+otherwise return the handle of the copy loaded earlier). Unloading a plugin runs
+its `on_unload` hook, drops its commands and menu entries and frees everything
+the host copied out of it, but the library itself stays mapped until the program
+exits: unmapping code that may still be on the stack (a plugin command that ran
+`reload-cmds`, or a stack trace of it) is a use-after-free. `reload-cmds`
+requested from inside a plugin command is therefore deferred until the command
+returns.
+
 A plugin registers commands and "Plugins" menu entries through the host API it
 receives in `bubblesub_plugin_init`; the API gives it access to the subtitles
 (event getters/setters, insertion and removal), the selection, the undo stack,

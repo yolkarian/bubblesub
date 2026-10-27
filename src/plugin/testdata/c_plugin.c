@@ -165,6 +165,7 @@ static int c_test_report_run(const bs_host *host, void *cmd_ctx) {
     const int want_fail = host->arg_flag(cmd_ctx, "fail");
     const int want_cancel = host->arg_flag(cmd_ctx, "cancel");
     const int want_unavailable = host->arg_flag(cmd_ctx, "unavailable");
+    const int want_reload = host->arg_flag(cmd_ctx, "reload");
 
     const size_t events = host->event_count(host->ctx);
     const size_t selected = host->selection_count(host->ctx);
@@ -242,6 +243,22 @@ static int c_test_report_run(const bs_host *host, void *cmd_ctx) {
         log_text(host, BS_LOG_ERROR, "c-test-report: unknown command accepted");
     }
 
+    /* `reload-cmds` from inside a plugin command: the host must not unload
+     * the library whose code is running. The reload itself happens after this
+     * command returns (the host defers it), so the command keeps working and
+     * logs its result below. */
+    if (want_reload) {
+        if (host->run_cmdline(host->ctx, "reload-cmds") != 0) {
+            return fail_with(host, cmd_ctx, "c-test-report: reload-cmds failed");
+        }
+        /* Still inside the plugin: touching the host proves the code was not
+         * unloaded under us. */
+        if (host->event_count(host->ctx) != events) {
+            return fail_with(host, cmd_ctx, "c-test-report: the reload changed the events");
+        }
+        log_text(host, BS_LOG_INFO, "c-test-report: reload-cmds requested");
+    }
+
     /* Logging at every level, one with a newline to exercise the splitter. */
     log_text(host, BS_LOG_DEBUG, "c-test-report: debug line");
     log_text(host, BS_LOG_WARNING, "c-test-report: warning line");
@@ -264,6 +281,7 @@ static const char *c_test_report_names[] = { "c-test-report" };
 static const char *c_test_report_flags[] = { "--fail" };
 static const char *c_test_report_cancel_flags[] = { "--cancel" };
 static const char *c_test_report_unavailable_flags[] = { "--unavailable" };
+static const char *c_test_report_reload_flags[] = { "--reload" };
 
 static const bs_arg c_test_report_args[] = {
     {
@@ -311,6 +329,21 @@ static const bs_arg c_test_report_args[] = {
         .help = "return BS_RUN_UNAVAILABLE",
         .group = -1,
     },
+    {
+        .dest = "reload",
+        .flags = c_test_report_reload_flags,
+        .flag_count = 1,
+        .action = BS_ARG_STORE_TRUE,
+        .const_value = NULL,
+        .default_value = NULL,
+        .required = 0,
+        .optional_positional = 0,
+        .choices = NULL,
+        .choice_count = 0,
+        .metavar = NULL,
+        .help = "run reload-cmds from inside the command",
+        .group = -1,
+    },
 };
 
 static const bs_command c_test_report = {
@@ -320,7 +353,7 @@ static const bs_command c_test_report = {
     .help_text_extra = "",
     .silent = 0,
     .args = c_test_report_args,
-    .arg_count = 3,
+    .arg_count = 4,
     .groups = NULL,
     .group_count = 0,
     .is_enabled = NULL,
