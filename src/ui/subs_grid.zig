@@ -615,10 +615,14 @@ pub const SubsGrid = struct {
         for (indexes) |index| {
             if (index < self.adapter.len()) _ = c.gtk_bitset_add(bitset, @intCast(index));
         }
+        // The mask names the rows the call may change: all of them, so rows
+        // that are no longer selected get unselected.
+        const every_row = c.gtk_bitset_new_range(0, @intCast(self.adapter.len()));
+        defer c.gtk_bitset_unref(every_row);
 
         self.syncing_selection = true;
         defer self.syncing_selection = false;
-        _ = c.gtk_selection_model_set_selection(@ptrCast(self.selection), bitset, bitset);
+        _ = c.gtk_selection_model_set_selection(@ptrCast(self.selection), bitset, every_row);
 
         if (indexes.len > 0) {
             self.scrollToRow(indexes[0]);
