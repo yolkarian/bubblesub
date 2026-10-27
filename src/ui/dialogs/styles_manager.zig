@@ -229,7 +229,12 @@ pub fn show(app: *App) anyerror!void {
 
 fn cleanup(state: *DialogState) void {
     const gpa = state.app.gpa;
-    for (state.bindings.items) |binding| gpa.destroy(binding);
+    for (state.bindings.items) |binding| {
+        // The pickers are not owned by GTK; their widgets are, and they are
+        // still alive here (the window is destroyed after this cleanup).
+        if (binding.color) |picker| picker.destroy();
+        gpa.destroy(binding);
+    }
     state.bindings.deinit(gpa);
     state.rows.deinit(gpa);
     if (state.font_combo) |combo| combo.destroy();
