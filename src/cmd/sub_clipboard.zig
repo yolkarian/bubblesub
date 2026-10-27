@@ -7,6 +7,7 @@
 //! the selected lines.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 
 const api = @import("api");
 const util = @import("util");
@@ -148,13 +149,28 @@ fn pasteFromClipboard(ctx: *api.Context, index: usize) anyerror!void {
     defer ctx.api.gpa.free(events);
 
     var capture = ctx.api.undo.capture();
-    try ctx.api.subs.events().insertDetached(index, events);
+    try insertPasted(ctx.api.subs.events(), index, events);
 
     const selection = try ctx.arena.alloc(usize, events.len);
     const at = @min(index, ctx.api.subs.events().len());
     for (selection, 0..) |*value, i| value.* = at + i;
     try ctx.api.subs.setSelectedIndexes(selection);
     _ = capture.end();
+}
+
+/// Inserts the detached `events` at `index`. They are destroyed if the list
+/// runs out of memory: the clipboard copy has no other owner (`sub-paste` would
+/// leak every pasted line).
+///
+/// Takes the slice by value so the caller's `defer gpa.free(events)` can run
+/// before the events are linked (the caller must not free them twice).
+pub fn insertPasted(
+    list: *sub_util.EventList,
+    index: usize,
+    events: []const *sub_util.Event,
+) Allocator.Error!void {
+    errdefer for (events) |event| event.destroy();
+    try list.insertDetached(index, events);
 }
 
 /// `sub-paste-into [-t|--target=selected] -s|--subject={text,notes,times}`.

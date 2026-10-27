@@ -10,6 +10,7 @@ const std = @import("std");
 
 const api = @import("api");
 const fmt = @import("fmt");
+const util = @import("util");
 
 const cmd = @import("root.zig");
 const Fixture = @import("common/test_util.zig").Fixture;
@@ -316,6 +317,63 @@ test "sub-merge-karaoke without a target reports unavailable" {
     defer teardown(&f);
 
     try runFailing(&f, "sub-merge-karaoke");
+}
+
+test "sub-merge-karaoke on a non-contiguous selection matches the python command" {
+    // Python: `idx = subs[0].index; del events[idx + 1 : idx + len(subs)]` —
+    // the count of *selected* lines is removed right after the first one,
+    // regardless of the gaps in the selection (see
+    // `bubblesub/cmd/karaoke.py`). The expected values below were produced by
+    // running the Python command on the same input:
+    //   [0, 2]       "{\\k50.0}a{\\k50.0}c"  (0..2500), then "c", "d" remain
+    //   [1, 3]       "a", "{\\k50.0}b{\\k50.0}d" (1000..3500), "d"
+    //   [0, 1]       "{\\k50.0}a{\\k50.0}b"  (0..1500), then "c", "d"
+    //   [2, 3]       "{\\k50.0}c{\\k50.0}d"  (2000..3500), "a" then "b"
+    const Case = struct {
+        selection: []const usize,
+        texts: []const u8,
+        times: []const u8,
+    };
+    const cases = [_]Case{
+        .{ .selection = &.{ 0, 2 }, .texts = "{\\k50.0}a{\\k50.0}c|c|d", .times = "0-2500|2000-2500|3000-3500" },
+        .{ .selection = &.{ 1, 3 }, .texts = "a|{\\k50.0}b{\\k50.0}d|d", .times = "0-500|1000-3500|3000-3500" },
+        .{ .selection = &.{ 0, 1 }, .texts = "{\\k50.0}a{\\k50.0}b|c|d", .times = "0-1500|2000-2500|3000-3500" },
+        .{ .selection = &.{ 2, 3 }, .texts = "a|b|{\\k50.0}c{\\k50.0}d", .times = "0-500|1000-1500|2000-3500" },
+    };
+
+    for (cases) |case| {
+        var f: Fixture = undefined;
+        try setup(&f);
+        defer teardown(&f);
+
+        _ = try addEvent(&f, .{ .start = 0, .end = 500, .text = "a", .note = "0" });
+        _ = try addEvent(&f, .{ .start = 1000, .end = 1500, .text = "b", .note = "1" });
+        _ = try addEvent(&f, .{ .start = 2000, .end = 2500, .text = "c", .note = "2" });
+        _ = try addEvent(&f, .{ .start = 3000, .end = 3500, .text = "d", .note = "3" });
+        try f.api.subs.setSelectedIndexes(case.selection);
+
+        try run(&f, "sub-merge-karaoke");
+        try expectTexts(&f, case.texts);
+        try expectTimes(&f, case.times);
+        // The merged line is `subs[0]`, i.e. the first *selected* index.
+        try expectSelection(&f, &.{case.selection[0]});
+    }
+}
+
+test "sub-merge-karaoke on a single line keeps it and deletes nothing" {
+    // `del events[idx + 1 : idx + 1]` is a no-op in Python.
+    var f: Fixture = undefined;
+    try setup(&f);
+    defer teardown(&f);
+
+    _ = try addEvent(&f, .{ .start = 0, .end = 500, .text = "a", .note = "0" });
+    _ = try addEvent(&f, .{ .start = 1000, .end = 1500, .text = "b", .note = "1" });
+    try f.api.subs.setSelectedIndexes(&.{1});
+
+    try run(&f, "sub-merge-karaoke");
+    try expectTexts(&f, "a|{\\k50.0}b");
+    try expectTimes(&f, "0-500|1000-1500");
+    try expectSelection(&f, &.{1});
 }
 
 // --------------------------------------------------------- sub-split-karaoke
@@ -846,6 +904,100 @@ test "every editing command undoes in a single step" {
         try f.api.undo.undo();
         try expectTexts(&f, baseline_texts);
     }
+}
+
+// ------------------------------------------------- out of memory (D4)
+
+/// A fresh event list holding four lines `a`..`d` (`start = i * 1000`,
+/// `end = start + 500`), built with `gpa`.
+fn buildList(gpa: std.mem.Allocator) !*fmt.ass.EventList {
+    const list = try fmt.ass.EventList.create(gpa);
+    errdefer list.destroy();
+    for ("abcd", 0..) |char, i| {
+        var text_buf: [1]u8 = .{char};
+        const event = try fmt.ass.Event.create(gpa, .{
+            .start = @as(i64, @intCast(i)) * 1000,
+            .end = @as(i64, @intCast(i)) * 1000 + 500,
+            .text = &text_buf,
+            .note = "n",
+        });
+        errdefer event.destroy();
+        try list.append(event);
+    }
+    return list;
+}
+
+/// Texts of the list joined with `|`.
+fn listTexts(gpa: std.mem.Allocator, list: *const fmt.ass.EventList) ![]u8 {
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    errdefer aw.deinit();
+    for (list.slice(), 0..) |event, i| {
+        if (i != 0) try aw.writer.writeByte('|');
+        try aw.writer.writeAll(event.text);
+    }
+    return aw.toOwnedSlice();
+}
+
+test "sub-sort releases its clones when an allocation fails" {
+    const sort = @import("sub_sort.zig");
+    // `checkAllAllocationFailures` runs the body once per possible failing
+    // allocation and compares the allocator's bytes before/after: a leaked
+    // clone or list slot shows up as a byte mismatch (and the test allocator
+    // catches it too).
+    const Impl = struct {
+        fn run(gpa: std.mem.Allocator) !void {
+            const list = try buildList(gpa);
+            defer list.destroy();
+            try sort.sortRange(gpa, list, .start, 0, list.len());
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Impl.run, .{});
+}
+
+test "sub-move releases its clones when the final insertion fails" {
+    const move = @import("sub_move.zig");
+    const Impl = struct {
+        fn run(gpa: std.mem.Allocator) !void {
+            const list = try buildList(gpa);
+            defer list.destroy();
+            var out: std.ArrayListUnmanaged(*fmt.ass.Event) = .empty;
+            defer out.deinit(gpa);
+            const ranges = [_]util.Range{
+                .{ .start = 2, .count = 1 },
+                .{ .start = 0, .count = 1 },
+            };
+            try move.moveRangesTo(gpa, list, &ranges, 1, &out);
+            // The copies are owned by the list once the insertion succeeded.
+            try testing.expectEqual(@as(usize, 4), list.len());
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Impl.run, .{});
+}
+
+test "sub-paste releases the pasted events when the insertion fails" {
+    const clipboard = @import("sub_clipboard.zig");
+    const Impl = struct {
+        fn run(gpa: std.mem.Allocator) !void {
+            const list = try buildList(gpa);
+            defer list.destroy();
+            // The events a paste would have parsed out of the clipboard: they
+            // are detached and owned by nobody else.
+            var events: std.ArrayListUnmanaged(*fmt.ass.Event) = .empty;
+            defer events.deinit(gpa);
+            var text_buf: [1]u8 = .{'x'};
+            try events.ensureTotalCapacity(gpa, 2);
+            var made: usize = 0;
+            errdefer for (events.items[0..made]) |event| event.destroy();
+            for (0..2) |_| {
+                const event = try fmt.ass.Event.create(gpa, .{ .text = &text_buf });
+                events.appendAssumeCapacity(event);
+                made += 1;
+            }
+            try clipboard.insertPasted(list, 1, events.items);
+            try testing.expectEqual(@as(usize, 6), list.len());
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, Impl.run, .{});
 }
 
 test {

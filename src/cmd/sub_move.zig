@@ -6,6 +6,7 @@
 //! ends up at the end of the undo step's event list.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 
 const api = @import("api");
 const util = @import("util");
@@ -84,6 +85,10 @@ fn runMove(ctx: *api.Context) anyerror!void {
 /// Copies the events at `index .. index + count` and inserts them at
 /// `target`, then removes the originals that are still in the list.
 /// `chunk` is appended to `out` in list order.
+///
+/// The clones are destroyed if the insertion fails (the originals are only
+/// dropped afterwards). `out` is grown before the insertion, so that step has
+/// nothing left that can fail.
 fn copyChunk(
     ctx: *api.Context,
     index: usize,
@@ -92,6 +97,7 @@ fn copyChunk(
     out: ?*std.ArrayListUnmanaged(*sub_util.Event),
 ) anyerror![]*sub_util.Event {
     const events = ctx.api.subs.events();
+    if (out) |list| try list.ensureUnusedCapacity(ctx.api.gpa, count);
     const chunk = try ctx.api.gpa.alloc(*sub_util.Event, count);
     defer ctx.api.gpa.free(chunk);
     var made: usize = 0;
@@ -101,7 +107,7 @@ fn copyChunk(
         made += 1;
     }
     try events.insertDetached(target, chunk);
-    if (out) |list| try list.appendSlice(ctx.api.gpa, chunk);
+    if (out) |list| list.appendSliceAssumeCapacity(chunk);
     return chunk;
 }
 
@@ -146,28 +152,49 @@ fn moveTo(
     base_index: usize,
     out: *std.ArrayListUnmanaged(*sub_util.Event),
 ) anyerror!void {
-    const events = ctx.api.subs.events();
-    var collected: std.ArrayListUnmanaged(*sub_util.Event) = .empty;
-    defer collected.deinit(ctx.api.gpa);
-
     const ranges = try util.makeRanges(ctx.arena, indexes, true);
+    return moveRangesTo(ctx.api.gpa, ctx.api.subs.events(), ranges, base_index, out);
+}
+
+/// The body of [`moveTo`] on a plain list, so the out-of-memory path is
+/// testable with a failing allocator.
+///
+/// The copies are detached while the originals are destroyed, so they have to
+/// be released if the final insertion runs out of memory. `out` is grown before
+/// the insertion, so nothing after it can fail.
+pub fn moveRangesTo(
+    gpa: Allocator,
+    events: *sub_util.EventList,
+    ranges: []const util.Range,
+    base_index: usize,
+    out: *std.ArrayListUnmanaged(*sub_util.Event),
+) Allocator.Error!void {
+    var collected: std.ArrayListUnmanaged(*sub_util.Event) = .empty;
+    defer collected.deinit(gpa);
+    // Set once the list owns the copies; until then an error must destroy
+    // them.
+    var linked = false;
+    errdefer if (!linked) for (collected.items) |event| event.destroy();
+
     for (ranges) |range| {
-        const chunk = try ctx.api.gpa.alloc(*sub_util.Event, range.count);
-        defer ctx.api.gpa.free(chunk);
+        const chunk = try gpa.alloc(*sub_util.Event, range.count);
+        defer gpa.free(chunk);
         var made: usize = 0;
-        errdefer for (chunk[0..made]) |event| event.destroy();
+        errdefer if (!linked) for (chunk[0..made]) |event| event.destroy();
         for (0..range.count) |i| {
-            chunk[i] = try events.get(range.start + i).clone(ctx.api.gpa);
+            chunk[i] = try events.get(range.start + i).clone(gpa);
             made += 1;
         }
         std.mem.reverse(*sub_util.Event, chunk);
-        try collected.appendSlice(ctx.api.gpa, chunk);
+        try collected.appendSlice(gpa, chunk);
         events.remove(range.start, range.count);
     }
 
     std.mem.reverse(*sub_util.Event, collected.items);
+    try out.ensureUnusedCapacity(gpa, collected.items.len);
     try events.insertDetached(base_index, collected.items);
-    try out.appendSlice(ctx.api.gpa, collected.items);
+    linked = true;
+    out.appendSliceAssumeCapacity(collected.items);
 }
 
 /// Every command of the module, in the Python `COMMANDS` order.

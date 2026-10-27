@@ -5,6 +5,7 @@
 //! objects in the undo snapshots intact.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 
 const api = @import("api");
 const util = @import("util");
@@ -87,24 +88,43 @@ fn runSort(ctx: *api.Context) anyerror!void {
     const ranges = try util.makeRanges(ctx.arena, indexes, false);
 
     for (ranges) |range| {
-        const events = ctx.api.subs.events();
-        const items = try ctx.arena.alloc(*sub_util.Event, range.count);
-        for (items, 0..) |*item, i| item.* = events.get(range.start + i);
-
-        std.mem.sort(*sub_util.Event, items, style, itemLessThan);
-
-        const copies = try ctx.arena.alloc(*sub_util.Event, range.count);
-        var made: usize = 0;
-        errdefer for (copies[0..made]) |event| event.destroy();
-        for (items, 0..) |item, i| {
-            copies[i] = try item.clone(ctx.api.gpa);
-            made += 1;
-        }
-        // `events[idx:idx + count] = [...]`: the list takes ownership of the
-        // copies and destroys the original items.
-        events.remove(range.start, range.count);
-        try events.insertDetached(range.start, copies);
+        try sortRange(ctx.api.gpa, ctx.api.subs.events(), style, range.start, range.count);
     }
+}
+
+/// Replaces `events[start .. start + count]` with sorted copies of themselves
+/// (`events[idx:idx + count] = [copy(e) for e in sorted(...)]`).
+///
+/// Every allocation happens before the list changes: the copies are cloned
+/// first (a failure destroys them and leaves the file untouched) and only then
+/// are they inserted behind the originals, which are dropped in an allocation
+/// free step. A plain `remove` + `insertDetached` would destroy the originals
+/// before the copies could be committed and lose the whole range on OOM.
+pub fn sortRange(
+    gpa: Allocator,
+    events: *sub_util.EventList,
+    style: SortStyle,
+    start: usize,
+    count: usize,
+) Allocator.Error!void {
+    const items = try gpa.alloc(*sub_util.Event, count);
+    defer gpa.free(items);
+    for (items, 0..) |*item, i| item.* = events.get(start + i);
+
+    std.mem.sort(*sub_util.Event, items, style, itemLessThan);
+
+    const copies = try gpa.alloc(*sub_util.Event, count);
+    defer gpa.free(copies);
+    var made: usize = 0;
+    errdefer for (copies[0..made]) |event| event.destroy();
+    for (items, 0..) |item, i| {
+        copies[i] = try item.clone(gpa);
+        made += 1;
+    }
+    // The copies go right behind the originals; the removal that follows
+    // cannot fail, so the range is replaced atomically.
+    try events.insertDetached(start + count, copies);
+    events.remove(start, count);
 }
 
 fn itemLessThan(style: SortStyle, lhs: *const sub_util.Event, rhs: *const sub_util.Event) bool {
