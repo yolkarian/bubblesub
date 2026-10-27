@@ -178,6 +178,7 @@ pub const GuiImpl = struct {
         directory: ?[]const u8,
         file_name: ?[]const u8,
     ) ?[]u8 {
+        if (gtk.isTerminating()) return null;
         const app = appOf(ctx);
         const dialog = c.gtk_file_dialog_new();
         defer c.g_object_unref(@ptrCast(dialog));
@@ -229,12 +230,18 @@ pub const GuiImpl = struct {
         defer c.g_main_loop_unref(loop);
         state.* = .{ .gpa = gpa, .loop = loop.?, .mode = mode, .dialog = dialog };
 
+        const cancellable = c.g_cancellable_new().?;
+        defer c.g_object_unref(@ptrCast(cancellable));
+        var pending: gtk.PendingAnswer = .{ .dismiss = gtk.cancelPending, .ctx = cancellable };
+
         const parent: ?*c.GtkWindow = if (windowOf(app)) |w| gtk.asWindow(w) else null;
         switch (mode) {
-            .open => c.gtk_file_dialog_open(dialog, parent, null, onFileChosen, state),
-            .save => c.gtk_file_dialog_save(dialog, parent, null, onFileChosen, state),
+            .open => c.gtk_file_dialog_open(dialog, parent, cancellable, onFileChosen, state),
+            .save => c.gtk_file_dialog_save(dialog, parent, cancellable, onFileChosen, state),
         }
+        gtk.beginWait(&pending);
         c.g_main_loop_run(loop);
+        gtk.endWait(&pending);
 
         const path = state.path;
         // The loop ended; drop the state's ownership into the caller's hands.
@@ -334,6 +341,7 @@ pub const GuiImpl = struct {
     };
 
     fn getClipboard(ctx: *anyopaque, gpa: Allocator) ?[]u8 {
+        if (gtk.isTerminating()) return null;
         const app = appOf(ctx);
         const widget = app.window orelse return null;
         const clipboard = c.gtk_widget_get_clipboard(widget);
@@ -345,8 +353,13 @@ pub const GuiImpl = struct {
         defer c.g_main_loop_unref(loop);
         state.* = .{ .gpa = gpa, .loop = loop.? };
 
-        c.gdk_clipboard_read_text_async(clipboard, null, onClipboardRead, state);
+        const cancellable = c.g_cancellable_new().?;
+        defer c.g_object_unref(@ptrCast(cancellable));
+        var pending: gtk.PendingAnswer = .{ .dismiss = gtk.cancelPending, .ctx = cancellable };
+        c.gdk_clipboard_read_text_async(clipboard, cancellable, onClipboardRead, state);
+        gtk.beginWait(&pending);
         c.g_main_loop_run(loop);
+        gtk.endWait(&pending);
         const text = state.text;
         state.text = null;
         return text;

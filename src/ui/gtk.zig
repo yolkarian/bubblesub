@@ -149,11 +149,62 @@ fn onModalWindowCloseRequest(window: *c.GtkWindow, _: ?*anyopaque) callconv(.c) 
     return TRUE;
 }
 
+/// A nested main loop waiting for an answer: a modal window, an async GTK
+/// dialog or a clipboard read. Nested loops end in reverse order of their
+/// start, so the waiting stack frames form a stack linked through `outer`.
+pub const PendingAnswer = struct {
+    /// Makes the loop end promptly with a "no answer" result.
+    dismiss: *const fn (ctx: *anyopaque) void,
+    ctx: *anyopaque,
+    outer: ?*PendingAnswer = null,
+};
+
+/// Innermost waiting loop (main thread only).
+var innermost_wait: ?*PendingAnswer = null;
+/// Set by [`terminateWaits`]: later waits return "no answer" immediately.
+var terminating = false;
+
+/// Registers a nested loop for the duration of its wait; pair with
+/// [`endWait`].
+pub fn beginWait(pending: *PendingAnswer) void {
+    pending.outer = innermost_wait;
+    innermost_wait = pending;
+}
+
+pub fn endWait(pending: *PendingAnswer) void {
+    std.debug.assert(innermost_wait == pending);
+    innermost_wait = pending.outer;
+}
+
+/// SIGINT/SIGTERM: `g_application_quit` only ends the outermost loop, so
+/// every waiting nested loop is answered as dismissed, and dialogs opened
+/// while the program winds down return at once.
+pub fn terminateWaits() void {
+    terminating = true;
+    var it = innermost_wait;
+    while (it) |pending| : (it = pending.outer) pending.dismiss(pending.ctx);
+}
+
+pub fn isTerminating() bool {
+    return terminating;
+}
+
+/// [`PendingAnswer.dismiss`] for async GIO operations: `ctx` is the
+/// operation's `GCancellable`, whose callback then ends the loop.
+pub fn cancelPending(ctx: *anyopaque) void {
+    c.g_cancellable_cancel(@ptrCast(@alignCast(ctx)));
+}
+
+fn dismissModal(ctx: *anyopaque) void {
+    quitModal(@ptrCast(@alignCast(ctx)), MODAL_DISMISSED);
+}
+
 /// Presents `window` and runs a nested main loop until `quitModal` is called.
 /// This replaces `await dialog.exec()` of the Python program: commands run
 /// synchronously and need the answer right away. The caller destroys the
 /// window afterwards.
 pub fn runModal(gpa: Allocator, window: Window) c_int {
+    if (terminating) return MODAL_DISMISSED;
     const state = gpa.create(ModalState) catch @panic("out of memory opening a dialog");
     const loop = c.g_main_loop_new(null, FALSE);
     state.* = .{ .gpa = gpa, .loop = loop.? };
@@ -162,9 +213,22 @@ pub fn runModal(gpa: Allocator, window: Window) c_int {
     // Closing the window (Escape, the window close button, `gtk_window_close`)
     // must answer the modal, not destroy the window under the running loop.
     _ = connect(window, "close-request", onModalWindowCloseRequest, null);
+    // `QDialog` rejects on Escape; a GTK window has no such binding, so
+    // Escape triggers the window's built-in `window.close` action. The
+    // shortcut, its trigger and action, and the controller are all owned by
+    // the window.
+    const shortcuts = c.gtk_shortcut_controller_new();
+    c.gtk_shortcut_controller_add_shortcut(@ptrCast(shortcuts), c.gtk_shortcut_new(
+        c.gtk_keyval_trigger_new(c.GDK_KEY_Escape, 0),
+        c.gtk_named_action_new("window.close"),
+    ));
+    c.gtk_widget_add_controller(window, shortcuts);
 
+    var pending: PendingAnswer = .{ .dismiss = dismissModal, .ctx = @ptrCast(window) };
+    beginWait(&pending);
     c.gtk_window_present(asWindow(window));
     c.g_main_loop_run(loop);
+    endWait(&pending);
     c.g_main_loop_unref(loop);
 
     const response = state.response;

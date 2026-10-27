@@ -212,6 +212,7 @@ const ColorDialogState = struct {
 
 /// `QColorDialog.getColor`: modal colour selection; `null` when cancelled.
 pub fn chooseColor(gpa: Allocator, parent: gtk.OptionalWidget, initial: fmt.ass.Color) ?fmt.ass.Color {
+    if (gtk.isTerminating()) return null;
     const dialog = c.gtk_color_dialog_new() orelse return null;
     defer c.g_object_unref(@ptrCast(dialog));
     c.gtk_color_dialog_set_title(dialog, "Select color");
@@ -232,15 +233,20 @@ pub fn chooseColor(gpa: Allocator, parent: gtk.OptionalWidget, initial: fmt.ass.
         .alpha = @as(f32, @floatFromInt(rgba[3])) / 255.0,
     };
 
+    const cancellable = c.g_cancellable_new().?;
+    defer c.g_object_unref(@ptrCast(cancellable));
+    var pending: gtk.PendingAnswer = .{ .dismiss = gtk.cancelPending, .ctx = cancellable };
     c.gtk_color_dialog_choose_rgba(
         dialog,
         if (parent) |window| gtk.asWindow(window) else null,
         &initial_rgba,
-        null,
+        cancellable,
         onColorChosen,
         state,
     );
+    gtk.beginWait(&pending);
     c.g_main_loop_run(loop);
+    gtk.endWait(&pending);
     return state.color;
 }
 

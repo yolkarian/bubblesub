@@ -99,8 +99,11 @@ var running_application: ?*c.GtkApplication = null;
 /// `GSourceFunc` for SIGINT/SIGTERM (see [`gUnixSignalAdd`]): quits the GTK
 /// loop so the regular shutdown path runs — `g_application_run` returns, the
 /// configuration is saved and the panels are torn down. Without it, SIGTERM
-/// kills the process outright, which is what a container stop does.
+/// kills the process outright, which is what a container stop does. Open
+/// dialogs run nested loops that `g_application_quit` does not end; they are
+/// answered as dismissed first.
 fn onQuitSignal(_: ?*anyopaque) callconv(.c) c.gboolean {
+    ui.gtk.terminateWaits();
     if (running_application) |application| c.g_application_quit(@ptrCast(application));
     return gtk.SOURCE_REMOVE;
 }
