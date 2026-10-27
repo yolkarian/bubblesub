@@ -1,5 +1,5 @@
 /build
 /data
-/zig-out
-/.zig-cache
-/zig-pkg
+zig-out/
+.zig-cache/
+zig-pkg/

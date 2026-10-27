@@ -71,9 +71,38 @@ popularity, this might be improved.
     - `options.yaml`: general options
     - `hotkeys.conf`: configurable user hotkeys
     - `menu.conf`: configurable additional user menus
-- `$XDG_CONFIG_HOME/bubblesub/scripts`: contains user plugins (see [example
-plugin](docs/example_plugin.py))
+- `$XDG_CONFIG_HOME/bubblesub/scripts`: contains user plugins
 - `$XDG_CACHE_HOME/bubblesub/`: used to cache time codes and such
+
+User plugins are shared libraries (`*.so`) exporting `bubblesub_plugin_init`.
+They are loaded in sorted file name order when the editor starts and whenever
+`reload-cmds` runs (menu: *Plugins → Reload plugins*), so a rebuilt plugin is
+picked up without restarting. A plugin that cannot be loaded (not a shared
+library, missing `bubblesub_plugin_init`, a different ABI version, a failing
+`init`) is reported as `problem loading module <name>:` followed by the reason,
+and the remaining plugins still load.
+
+A plugin registers commands and "Plugins" menu entries through the host API it
+receives in `bubblesub_plugin_init`; the API gives it access to the subtitles
+(event getters/setters, insertion and removal), the selection, the undo stack,
+the playhead, argument parsing (`SubtitlesSelection` and `Pts` expressions) and
+logging. The ABI is a plain C interface (`src/plugin/bubblesub_plugin.h`), so
+plugins can be written in any language that can build a shared library:
+
+- [Zig example plugin](examples/plugin): `sub-swap-text-note` swaps the text
+  and the notes of the selected subtitles in one undo step, has a "Subtitle
+  tools" submenu and documents the build and installation steps:
+
+  ```sh
+  cd examples/plugin && zig build
+  mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/bubblesub/scripts"
+  cp zig-out/lib/libsub_swap.so \
+     "${XDG_CONFIG_HOME:-$HOME/.config}/bubblesub/scripts/"
+  ```
+
+- a C plugin `#include`s `src/plugin/bubblesub_plugin.h` and is otherwise
+  built like any other shared library (see
+  `src/plugin/testdata/c_plugin.c` for a complete example).
 
 ## Questions
 

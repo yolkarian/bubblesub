@@ -23,6 +23,10 @@ const Mod = struct {
     name: []const u8,
     root: []const u8,
     deps: []const []const u8,
+    /// Whether to create the generic `test-<name>` step. The plugin module has
+    /// a hand-written step instead: its tests need the example and C plugins
+    /// compiled and their paths passed in as build options.
+    test_step: bool = true,
 };
 
 const mods = [_]Mod{
@@ -34,7 +38,8 @@ const mods = [_]Mod{
     .{ .name = "spell", .root = "src/spell/root.zig", .deps = &.{ "util", "ass_tags", "c_enchant" } },
     .{ .name = "api", .root = "src/api/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell" } },
     .{ .name = "cmd", .root = "src/cmd/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api" } },
-    .{ .name = "ui", .root = "src/ui/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "cmd", "c_gtk", "c_mpv" } },
+    .{ .name = "plugin", .root = "src/plugin/root.zig", .deps = &.{ "util", "fmt", "cfg", "api", "cmd" }, .test_step = false },
+    .{ .name = "ui", .root = "src/ui/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "cmd", "plugin", "c_gtk", "c_mpv" } },
 };
 
 pub fn build(b: *std.Build) void {
@@ -69,6 +74,8 @@ pub fn build(b: *std.Build) void {
             std.debug.panic("module {s}: unknown dependency {s}", .{ spec.name, dep }));
         registry.put(b.allocator, spec.name, mod) catch @panic("OOM");
 
+        if (!spec.test_step) continue;
+
         const tests = b.addTest(.{
             .name = b.fmt("test-{s}", .{spec.name}),
             .root_module = mod,
@@ -76,6 +83,79 @@ pub fn build(b: *std.Build) void {
         });
         const run = b.addRunArtifact(tests);
         const step = b.step(b.fmt("test-{s}", .{spec.name}), b.fmt("Run unit tests of the {s} module", .{spec.name}));
+        step.dependOn(&run.step);
+        test_all.dependOn(&run.step);
+    }
+
+    // Plugins: the module's tests load real shared libraries, so the example
+    // plugin (`examples/plugin`) and the C test plugins are built here and
+    // their paths are handed to the test through build options. The test
+    // module is separate from the `plugin` module the executable uses, so the
+    // generated options file does not leak into the application build.
+    {
+        const test_mod = b.createModule(.{
+            .root_source_file = b.path("src/plugin/root.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        for ([_][]const u8{ "util", "fmt", "cfg", "api", "cmd" }) |dep| {
+            test_mod.addImport(dep, registry.get(dep).?);
+        }
+
+        const plugin_tests = b.addTest(.{
+            .name = "test-plugin",
+            .root_module = test_mod,
+            .filters = if (test_filter) |f| b.dupeStrings(&.{f}) else &.{},
+        });
+
+        const abi_mod = b.createModule(.{
+            .root_source_file = b.path("src/plugin/abi.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        const example_mod = b.createModule(.{
+            .root_source_file = b.path("examples/plugin/src/plugin.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        example_mod.addImport("bubblesub_plugin", abi_mod);
+        const example = b.addLibrary(.{
+            .name = "sub_swap",
+            .root_module = example_mod,
+            .linkage = .dynamic,
+        });
+
+        const CPlugin = struct { name: []const u8, source: []const u8 };
+        const c_plugins = [_]CPlugin{
+            .{ .name = "c_plugin", .source = "src/plugin/testdata/c_plugin.c" },
+            .{ .name = "bad_version", .source = "src/plugin/testdata/bad_version.c" },
+            .{ .name = "bad_init", .source = "src/plugin/testdata/bad_init.c" },
+            .{ .name = "bad_command", .source = "src/plugin/testdata/bad_command.c" },
+            .{ .name = "no_init", .source = "src/plugin/testdata/no_init.c" },
+        };
+
+        const options = b.addOptions();
+        options.addOptionPath("example_plugin", example.getEmittedBin());
+        inline for (c_plugins) |spec| {
+            const c_mod = b.createModule(.{
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+            });
+            c_mod.addCSourceFile(.{ .file = b.path(spec.source), .flags = &.{} });
+            c_mod.addIncludePath(b.path("src/plugin"));
+            const artifact = b.addLibrary(.{
+                .name = spec.name,
+                .root_module = c_mod,
+                .linkage = .dynamic,
+            });
+            options.addOptionPath(spec.name, artifact.getEmittedBin());
+        }
+
+        plugin_tests.root_module.addOptions("plugin_test_options", options);
+
+        const run = b.addRunArtifact(plugin_tests);
+        const step = b.step("test-plugin", "Run the plugin host tests (loads the example and C plugins)");
         step.dependOn(&run.step);
         test_all.dependOn(&run.step);
     }
