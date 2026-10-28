@@ -74,9 +74,9 @@ pub const Event = struct {
         errdefer gpa.free(self.style_name);
         self.actor = try gpa.dupe(u8, fields.actor);
         errdefer gpa.free(self.actor);
-        self.text = try normalizeNewlines(gpa, fields.text);
+        self.text = try std.mem.replaceOwned(u8, gpa, fields.text, "\n", "\\N");
         errdefer gpa.free(self.text);
-        self.note = try normalizeNewlines(gpa, fields.note);
+        self.note = try std.mem.replaceOwned(u8, gpa, fields.note, "\n", "\\N");
         errdefer gpa.free(self.note);
         self.effect = try gpa.dupe(u8, fields.effect);
         return self;
@@ -218,7 +218,7 @@ pub const Event = struct {
     }
 
     fn setNormalized(self: *Self, field: *[]const u8, value: []const u8) Allocator.Error!void {
-        const normalized = try normalizeNewlines(self.gpa, value);
+        const normalized = try std.mem.replaceOwned(u8, self.gpa, value, "\n", "\\N");
         if (std.mem.eql(u8, field.*, normalized)) {
             self.gpa.free(normalized);
             return;
@@ -267,28 +267,6 @@ pub const Event = struct {
         if (self.parent) |parent| parent.notifyModified(self);
     }
 };
-
-/// Replaces `\n` with `\N` (Python's `str.replace("\n", "\\N")`).
-pub fn normalizeNewlines(gpa: Allocator, value: []const u8) Allocator.Error![]u8 {
-    var count: usize = 0;
-    for (value) |c| {
-        if (c == '\n') count += 1;
-    }
-    if (count == 0) return gpa.dupe(u8, value);
-    const out = try gpa.alloc(u8, value.len + count);
-    var i: usize = 0;
-    for (value) |c| {
-        if (c == '\n') {
-            out[i] = '\\';
-            out[i + 1] = 'N';
-            i += 2;
-        } else {
-            out[i] = c;
-            i += 1;
-        }
-    }
-    return out;
-}
 
 /// `Format:` line of the events section.
 pub const header_line = "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text";

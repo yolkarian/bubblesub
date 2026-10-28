@@ -276,10 +276,6 @@ pub fn initString(gpa: Allocator, text: []const u8) Allocator.Error!Value {
 // Scalar resolution (PyYAML SafeLoader rules)
 // ---------------------------------------------------------------------------
 
-fn isDigitByte(c: u8) bool {
-    return c >= '0' and c <= '9';
-}
-
 /// Copies `text` without `_` separators into `buffer`; `null` if it does not
 /// fit (such scalars are far longer than anything YAML carries).
 fn stripUnderscores(buffer: []u8, text: []const u8) ?[]const u8 {
@@ -293,17 +289,13 @@ fn stripUnderscores(buffer: []u8, text: []const u8) ?[]const u8 {
     return buffer[0..n];
 }
 
+/// Accumulates `text` as unsigned digits in `base`; `null` on a non-digit or
+/// when the value leaves `i64` (PyYAML keeps bignums, see the callers).
 fn digitsValue(text: []const u8, base: u8) ?i64 {
     if (text.len == 0) return null;
     var value: i64 = 0;
     for (text) |c| {
-        const digit: i64 = switch (c) {
-            '0'...'9' => c - '0',
-            'a'...'f' => c - 'a' + 10,
-            'A'...'F' => c - 'A' + 10,
-            else => return null,
-        };
-        if (digit >= base) return null;
+        const digit: i64 = std.fmt.charToDigit(c, base) catch return null;
         value = std.math.mul(i64, value, base) catch return null;
         value = std.math.add(i64, value, digit) catch return null;
     }
@@ -313,7 +305,7 @@ fn digitsValue(text: []const u8, base: u8) ?i64 {
 fn allDigits(text: []const u8) bool {
     if (text.len == 0) return false;
     for (text) |c| {
-        if (!isDigitByte(c)) return false;
+        if (!std.ascii.isDigit(c)) return false;
     }
     return true;
 }
@@ -450,7 +442,7 @@ fn pyFloat(text: []const u8) ?f64 {
         if (!allDigits(int_part)) return null;
     }
     var frac_end: usize = 0;
-    while (frac_end < rest.len and isDigitByte(rest[frac_end])) frac_end += 1;
+    while (frac_end < rest.len and std.ascii.isDigit(rest[frac_end])) frac_end += 1;
     if (int_part.len == 0 and frac_end == 0) return null;
     const exp_part = rest[frac_end..];
     if (exp_part.len > 0) {
@@ -484,7 +476,7 @@ fn parseSexagesimalFloat(body: []const u8) ?f64 {
 
     var scale: f64 = 0.1;
     for (body[dot + 1 ..]) |c| {
-        if (!isDigitByte(c)) return null;
+        if (!std.ascii.isDigit(c)) return null;
         total += @as(f64, @floatFromInt(c - '0')) * scale;
         scale *= 0.1;
     }

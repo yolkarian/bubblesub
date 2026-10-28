@@ -313,13 +313,18 @@ pub fn charLength(text: []const u8, pos: usize) usize {
     return if (pos + len <= text.len) len else 1;
 }
 
-/// Number of characters of an UTF-8 string, undecodable bytes counting as one
-/// each (`len(text)` on the Python side).
+/// Number of characters of an UTF-8 string (`len(text)` on the Python side).
+///
+/// [`std.unicode.utf8CountCodepoints`]; it rejects truncated input, where every
+/// undecodable byte counts as one character (`PCRE2_MATCH_INVALID_UTF` does the
+/// same), so such text is counted with the same rule here.
 pub fn codePointCount(text: []const u8) usize {
-    var count: usize = 0;
-    var pos: usize = 0;
-    while (pos < text.len) : (count += 1) pos += charLength(text, pos);
-    return count;
+    return std.unicode.utf8CountCodepoints(text) catch {
+        var count: usize = 0;
+        var pos: usize = 0;
+        while (pos < text.len) : (count += 1) pos += charLength(text, pos);
+        return count;
+    };
 }
 
 const testing = std.testing;

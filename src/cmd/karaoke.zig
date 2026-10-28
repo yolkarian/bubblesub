@@ -185,9 +185,11 @@ fn runSplitKaraoke(ctx: *api.Context) anyerror!void {
             const copy = try sub.clone(ctx.api.gpa);
             errdefer copy.destroy();
             copy.setStart(chunk_start);
+            // `min(end, start + duration)`: Python's float arithmetic, then
+            // `std.math.lossyCast` truncating the sum toward zero.
             copy.setEnd(@min(
                 end,
-                sub_util.truncMs(@as(f64, @floatFromInt(chunk_start)) + syllable.duration),
+                std.math.lossyCast(i64, @as(f64, @floatFromInt(chunk_start)) + syllable.duration),
             ));
             try copy.setText(syllable.text);
             if (i > 0) try copy.setNote("");

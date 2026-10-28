@@ -422,7 +422,7 @@ pub const CommandApi = struct {
             command.deinit(gpa);
         }
 
-        const trimmed = std.mem.trim(u8, text, " \t\n\r\x0b\x0c");
+        const trimmed = std.mem.trim(u8, text, &std.ascii.whitespace);
         var rest = trimmed;
         while (rest.len > 0) {
             const char = rest[0];
@@ -1583,15 +1583,10 @@ fn wrapText(gpa: Allocator, text: []const u8, width: usize) Allocator.Error!Line
     var current: std.ArrayListUnmanaged(u8) = .empty;
     defer current.deinit(gpa);
 
+    // `textwrap` splits on whitespace runs ([`std.mem.tokenizeAny`]).
     const effective_width = @max(width, 1);
-    var index: usize = 0;
-    while (index < text.len) {
-        while (index < text.len and std.ascii.isWhitespace(text[index])) index += 1;
-        const word_start = index;
-        while (index < text.len and !std.ascii.isWhitespace(text[index])) index += 1;
-        const word = text[word_start..index];
-        if (word.len == 0) continue;
-
+    var words = std.mem.tokenizeAny(u8, text, &std.ascii.whitespace);
+    while (words.next()) |word| {
         if (current.items.len == 0) {
             if (word.len <= effective_width) {
                 try current.appendSlice(gpa, word);

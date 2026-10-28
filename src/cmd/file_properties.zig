@@ -37,7 +37,9 @@ pub fn resolutionRescaleFactors(old_res: [2]i64, new_res: [2]i64) ?[2]f64 {
 }
 
 /// `_rescale_ass_tags(api, x_factor, y_factor)`: rescales the border/shadow
-/// sizes, positions, moves and font sizes of every event text.
+/// sizes, positions, moves and font sizes of every event text. The scaled
+/// coordinates are `int(value * factor)` in Python, i.e.
+/// [`std.math.lossyCast`] truncating toward zero.
 ///
 /// Like the Python helper, an unparsable line leaves the *whole* pass
 /// unfinished: the events processed before it keep their new text and the
@@ -77,22 +79,22 @@ pub fn rescaleAssTags(a: *api.Api, x_factor: f64, y_factor: f64) !void {
                     tag.size = size * y_factor;
                 },
                 .position => |*tag| {
-                    if (tag.x) |x| tag.x = @floatFromInt(pyInt(@as(f64, x) * x_factor));
-                    if (tag.y) |y| tag.y = @floatFromInt(pyInt(@as(f64, y) * y_factor));
+                    if (tag.x) |x| tag.x = @floatFromInt(std.math.lossyCast(i32, @as(f64, x) * x_factor));
+                    if (tag.y) |y| tag.y = @floatFromInt(std.math.lossyCast(i32, @as(f64, y) * y_factor));
                 },
                 .rotation_origin => |*tag| {
-                    if (tag.x) |x| tag.x = @floatFromInt(pyInt(@as(f64, x) * x_factor));
-                    if (tag.y) |y| tag.y = @floatFromInt(pyInt(@as(f64, y) * y_factor));
+                    if (tag.x) |x| tag.x = @floatFromInt(std.math.lossyCast(i32, @as(f64, x) * x_factor));
+                    if (tag.y) |y| tag.y = @floatFromInt(std.math.lossyCast(i32, @as(f64, y) * y_factor));
                 },
                 .move => |*tag| {
-                    tag.x1 = @floatFromInt(pyInt(tag.x1 * x_factor));
-                    tag.y1 = @floatFromInt(pyInt(tag.y1 * y_factor));
-                    tag.x2 = @floatFromInt(pyInt(tag.x2 * x_factor));
-                    tag.y2 = @floatFromInt(pyInt(tag.y2 * y_factor));
+                    tag.x1 = @floatFromInt(std.math.lossyCast(i32, tag.x1 * x_factor));
+                    tag.y1 = @floatFromInt(std.math.lossyCast(i32, tag.y1 * y_factor));
+                    tag.x2 = @floatFromInt(std.math.lossyCast(i32, tag.x2 * x_factor));
+                    tag.y2 = @floatFromInt(std.math.lossyCast(i32, tag.y2 * y_factor));
                 },
                 .font_size => |*tag| if (tag.size) |size| {
                     // `item.size = int(item.size * y_factor)`.
-                    tag.size = @floatFromInt(pyInt(size * y_factor));
+                    tag.size = @floatFromInt(std.math.lossyCast(i32, size * y_factor));
                 },
                 else => {},
             }
@@ -105,19 +107,6 @@ pub fn rescaleAssTags(a: *api.Api, x_factor: f64, y_factor: f64) !void {
         defer gpa.free(composed);
         try event.setText(composed);
     }
-}
-
-/// Python's `int(float)`: truncation toward zero (the ASS tag fields are
-/// ints there, so the multiplied values are truncated the same way).
-fn pyInt(value: f64) i64 {
-    if (std.math.isNan(value)) return 0;
-    if (!std.math.isFinite(value)) {
-        return if (value > 0) std.math.maxInt(i32) else std.math.minInt(i32);
-    }
-    const truncated = @trunc(value);
-    if (truncated >= 2147483647.0) return std.math.maxInt(i32);
-    if (truncated <= -2147483648.0) return std.math.minInt(i32);
-    return @intFromFloat(truncated);
 }
 
 // ---------------------------------------------------------------------------

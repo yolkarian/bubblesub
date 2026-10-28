@@ -223,17 +223,6 @@ pub fn makeRanges(gpa: Allocator, indexes: []const usize, reverse: bool) Allocat
     return util.makeRanges(gpa, indexes, reverse);
 }
 
-/// `min(end, start + duration)` with Python's float arithmetic: durations
-/// parsed from karaoke tags are floats, so the sum is a float and the event
-/// field keeps the truncated value.
-pub fn truncMs(value: f64) i64 {
-    if (std.math.isNan(value)) return 0;
-    const truncated = @trunc(value);
-    if (truncated >= 9.2233720368547758e18) return std.math.maxInt(i64);
-    if (truncated <= -9.2233720368547758e18) return std.math.minInt(i64);
-    return @intFromFloat(truncated);
-}
-
 test {
     std.testing.refAllDecls(@This());
     _ = @import("sub_test.zig");

@@ -120,10 +120,10 @@ pub const AudioViewApi = struct {
         const old_view_size: f64 = @as(f64, @floatFromInt(self.viewSize())) * origin;
 
         self.view_start = self.min;
-        self.view_end = self.clip(floatToInt(@as(f64, @floatFromInt(self.min)) + @as(f64, @floatFromInt(self.size())) * clamped_factor));
+        self.view_end = self.clip(std.math.lossyCast(i64, @as(f64, @floatFromInt(self.min)) + @as(f64, @floatFromInt(self.size())) * clamped_factor));
 
         const new_view_size: f64 = @as(f64, @floatFromInt(self.viewSize())) * origin;
-        const distance: i64 = floatToInt(old_origin - new_view_size + old_view_size);
+        const distance: i64 = std.math.lossyCast(i64, old_origin - new_view_size + old_view_size);
         self.moveView(distance); // emits view_changed
     }
 
@@ -214,14 +214,6 @@ pub const AudioViewApi = struct {
         return @max(@min(self.max, value), self.min);
     }
 };
-
-/// Python's `int(float)`: truncation toward zero.
-fn floatToInt(value: f64) i64 {
-    if (std.math.isNan(value)) return 0;
-    if (value >= @as(f64, @floatFromInt(std.math.maxInt(i64)))) return std.math.maxInt(i64);
-    if (value <= @as(f64, @floatFromInt(std.math.minInt(i64)))) return std.math.minInt(i64);
-    return @intFromFloat(@trunc(value));
-}
 
 const testing = std.testing;
 const cfg_mod = @import("cfg");

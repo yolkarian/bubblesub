@@ -175,15 +175,17 @@ pub const Style = struct {
             a.encoding == b.encoding;
     }
 
-    /// Scales the style by `factor` as a single batched update.
+    /// Scales the style by `factor` as a single batched update; the integer
+    /// fields take Python's `int(factor * value)` truncation toward zero
+    /// ([`std.math.lossyCast`]).
     pub fn scale(self: *Self, factor: f64) void {
         self.beginUpdate();
-        self.setFontSize(pyIntTrunc(@as(f64, @floatFromInt(self.font_size)) * factor));
+        self.setFontSize(std.math.lossyCast(i32, @as(f64, @floatFromInt(self.font_size)) * factor));
         self.setOutline(self.outline * factor);
         self.setShadow(self.shadow * factor);
-        self.setMarginLeft(pyIntTrunc(@as(f64, @floatFromInt(self.margin_left)) * factor));
-        self.setMarginRight(pyIntTrunc(@as(f64, @floatFromInt(self.margin_right)) * factor));
-        self.setMarginVertical(pyIntTrunc(@as(f64, @floatFromInt(self.margin_vertical)) * factor));
+        self.setMarginLeft(std.math.lossyCast(i32, @as(f64, @floatFromInt(self.margin_left)) * factor));
+        self.setMarginRight(std.math.lossyCast(i32, @as(f64, @floatFromInt(self.margin_right)) * factor));
+        self.setMarginVertical(std.math.lossyCast(i32, @as(f64, @floatFromInt(self.margin_vertical)) * factor));
         self.endUpdate();
     }
 
@@ -360,15 +362,6 @@ pub const Style = struct {
     }
 };
 
-/// Python's `int(float)`: truncation towards zero, saturating out-of-range.
-pub fn pyIntTrunc(value: f64) i32 {
-    if (std.math.isNan(value)) return 0;
-    const truncated = @trunc(value);
-    if (truncated >= @as(f64, @floatFromInt(std.math.maxInt(i32)))) return std.math.maxInt(i32);
-    if (truncated <= @as(f64, @floatFromInt(std.math.minInt(i32)))) return std.math.minInt(i32);
-    return @intFromFloat(truncated);
-}
-
 /// `Format:` line of the styles section.
 pub const header_line = "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding";
 
@@ -497,7 +490,7 @@ fn parseFloat(msg: *errors.Message, text: []const u8) error{BadData}!f64 {
 
 /// Python's `int(float(text))`.
 fn parseFloatAsInt(msg: *errors.Message, text: []const u8) error{BadData}!i32 {
-    return pyIntTrunc(try parseFloat(msg, text));
+    return std.math.lossyCast(i32, try parseFloat(msg, text));
 }
 
 /// Python's `int(text)` clamped to `i32`.

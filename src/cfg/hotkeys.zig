@@ -160,7 +160,7 @@ pub const HotkeysConfig = struct {
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |raw_line| {
             line_number += 1;
-            const line = std.mem.trim(u8, raw_line, " \t\r\n\x0b\x0c");
+            const line = std.mem.trim(u8, raw_line, &std.ascii.whitespace);
             if (line.len == 0 or line[0] == '#') continue;
 
             if (line[0] == '[' and line[line.len - 1] == ']') {
@@ -178,14 +178,7 @@ pub const HotkeysConfig = struct {
 
             // `re.split(r"\s+", line, maxsplit=1)`: the first whitespace run
             // separates the shortcut from the command line.
-            var split_at: ?usize = null;
-            for (line, 0..) |c, i| {
-                if (isSpace(c)) {
-                    split_at = i;
-                    break;
-                }
-            }
-            const index = split_at orelse {
+            const index = std.mem.findAny(u8, line, &std.ascii.whitespace) orelse {
                 self.diagnostic.setFormatted(
                     self.gpa,
                     "syntax error near line #{d} ({s})",
@@ -195,7 +188,7 @@ pub const HotkeysConfig = struct {
             };
             const shortcut = line[0..index];
             var rest = line[index..];
-            rest = std.mem.trimStart(u8, rest, " \t\r\n\x0b\x0c");
+            rest = std.mem.trimStart(u8, rest, &std.ascii.whitespace);
 
             try self.append(.{
                 .context = cur_context,
@@ -273,10 +266,6 @@ pub const HotkeysConfig = struct {
         self.added.emit(&self.hotkeys.items[self.hotkeys.items.len - 1]);
     }
 };
-
-fn isSpace(c: u8) bool {
-    return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0b or c == 0x0c;
-}
 
 fn fileExists(io: Io, path: []const u8) bool {
     std.Io.Dir.cwd().access(io, path, .{}) catch return false;

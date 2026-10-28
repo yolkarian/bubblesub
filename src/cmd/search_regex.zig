@@ -118,12 +118,9 @@ fn escapeCharacter(byte: u8) ?u8 {
     };
 }
 
-fn isDigit(byte: u8) bool {
-    return byte >= '0' and byte <= '9';
-}
-
+/// `[0-7]`: [`std.fmt.charToDigit`] with base 8 rejects everything else.
 fn isOctalDigit(byte: u8) bool {
-    return byte >= '0' and byte <= '7';
+    return std.fmt.charToDigit(byte, 8) != error.InvalidCharacter;
 }
 
 /// `int(digits, 8)`; `digits` holds octal digits only.
@@ -138,7 +135,7 @@ fn octalValue(digits: []const u8) u32 {
 fn asciiDigits(name: []const u8) ?usize {
     if (name.len == 0) return null;
     for (name) |byte| {
-        if (!isDigit(byte)) return null;
+        if (!std.ascii.isDigit(byte)) return null;
     }
     return std.fmt.parseInt(usize, name, 10) catch std.math.maxInt(usize);
 }
@@ -248,7 +245,7 @@ fn parseTemplate(
                 var digits_end = end;
                 var digits = template[pos + 1 .. digits_end];
                 var is_octal = false;
-                if (digits_end < template.len and isDigit(template[digits_end])) {
+                if (digits_end < template.len and std.ascii.isDigit(template[digits_end])) {
                     digits_end += 1;
                     digits = template[pos + 1 .. digits_end];
                     if (isOctalDigit(escaped) and isOctalDigit(digits[1]) and

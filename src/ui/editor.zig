@@ -210,13 +210,19 @@ fn bufferText(gpa: Allocator, buffer: *c.GtkTextBuffer) Allocator.Error![]u8 {
     return gpa.dupe(u8, std.mem.span(raw));
 }
 
-/// Number of code points in `text`.
+/// Number of code points in `text` ([`std.unicode.utf8CountCodepoints`]).
+///
+/// GTK only ever hands out valid UTF-8; a string that std rejects is still
+/// counted with every byte that does not continue a sequence starting one
+/// code point.
 fn charCount(text: []const u8) usize {
-    var count: usize = 0;
-    for (text) |byte| {
-        if (byte & 0xc0 != 0x80) count += 1;
-    }
-    return count;
+    return std.unicode.utf8CountCodepoints(text) catch {
+        var count: usize = 0;
+        for (text) |byte| {
+            if (byte & 0xc0 != 0x80) count += 1;
+        }
+        return count;
+    };
 }
 
 /// Code point index of the first `offset` bytes of `text`.
@@ -233,36 +239,16 @@ fn byteToChar(text: []const u8, offset: usize) usize {
     return index;
 }
 
-/// `_TextPropertyColumn.read`: `\\N` becomes a real line break.
+/// `_TextPropertyColumn.read`: `\\N` becomes a real line break
+/// ([`std.mem.replaceOwned`]; a backslash that is itself escaped stays).
 pub fn assToDisplay(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    try out.ensureTotalCapacity(gpa, text.len);
-    var i: usize = 0;
-    while (i < text.len) : (i += 1) {
-        if (text[i] == '\\' and i + 1 < text.len and text[i + 1] == 'N') {
-            try out.append(gpa, '\n');
-            i += 1;
-        } else {
-            try out.append(gpa, text[i]);
-        }
-    }
-    return out.toOwnedSlice(gpa);
+    return std.mem.replaceOwned(u8, gpa, text, "\\N", "\n");
 }
 
-/// `_TextPropertyColumn.write`: real line breaks become `\\N`.
+/// `_TextPropertyColumn.write`: real line breaks become `\\N`
+/// ([`std.mem.replaceOwned`]).
 pub fn displayToAss(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    try out.ensureTotalCapacity(gpa, text.len);
-    for (text) |ch| {
-        if (ch == '\n') {
-            try out.appendSlice(gpa, "\\N");
-        } else {
-            try out.append(gpa, ch);
-        }
-    }
-    return out.toOwnedSlice(gpa);
+    return std.mem.replaceOwned(u8, gpa, text, "\n", "\\N");
 }
 
 /// An editable combo box: an entry plus a button popping up the known values.

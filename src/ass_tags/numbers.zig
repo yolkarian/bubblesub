@@ -134,10 +134,12 @@ fn parseSignedDigits(text: []const u8, base: u8) Error!Int {
             pos += c.len;
             continue;
         }
+        // `std.fmt.charToDigit` applies the base check for ASCII; the other
+        // branch mirrors Python's acceptance of any Unicode decimal digit,
+        // valued 0-9.
         const value: u8 = if (c.cp < 0x80)
-            asciiDigitValue(@intCast(c.cp), base) orelse return error.InvalidNumber
+            std.fmt.charToDigit(@intCast(c.cp), base) catch return error.InvalidNumber
         else
-            // Python accepts any Unicode decimal digit, valued 0-9.
             decimalValue(c.cp) orelse return error.InvalidNumber;
         if (value >= base) return error.InvalidNumber;
         prev_underscore = false;
@@ -161,17 +163,6 @@ fn parseSignedDigits(text: []const u8, base: u8) Error!Int {
     }
     const signed: i64 = @intCast(magnitude);
     return .{ .value = if (negative) -signed else signed };
-}
-
-fn asciiDigitValue(c: u8, base: u8) ?u8 {
-    const value: u8 = switch (c) {
-        '0'...'9' => c - '0',
-        'a'...'z' => c - 'a' + 10,
-        'A'...'Z' => c - 'A' + 10,
-        else => return null,
-    };
-    if (value >= base) return null;
-    return value;
 }
 
 const Special = enum { inf, nan };

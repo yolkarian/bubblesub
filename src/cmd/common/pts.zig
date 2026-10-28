@@ -856,7 +856,7 @@ const Visitor = struct {
             .float => |value| value,
             else => return self.fail("unexpected expression shape", .{}),
         };
-        return .{ .time = .{ .value = truncToInt(seconds * 1000.0) } };
+        return .{ .time = .{ .value = std.math.lossyCast(i64, seconds * 1000.0) } };
     }
 
     fn visitMinutes(self: *Visitor, visited: []const Value) Error!Value {
@@ -878,7 +878,7 @@ const Visitor = struct {
             };
         }
         seconds += minutes * 60.0;
-        return .{ .time = .{ .value = truncToInt(seconds * 1000.0) } };
+        return .{ .time = .{ .value = std.math.lossyCast(i64, seconds * 1000.0) } };
     }
 
     fn visitColonTime(self: *Visitor, node: *const Node) Error!Value {
@@ -887,7 +887,7 @@ const Visitor = struct {
         if (captures[2]) |s| value += @floatFromInt(parsePyInt(s) orelse 0);
         if (captures[1]) |m| value += @as(f64, @floatFromInt(parsePyInt(m) orelse 0)) * 60.0;
         if (captures[0]) |h| value += @as(f64, @floatFromInt(parsePyInt(h) orelse 0)) * 3600.0;
-        return .{ .time = .{ .value = truncToInt(value * 1000.0) } };
+        return .{ .time = .{ .value = std.math.lossyCast(i64, value * 1000.0) } };
     }
 
     fn visitSubtitle(self: *Visitor, visited: []const Value) Error!Value {
@@ -1117,39 +1117,24 @@ fn applyOp(operation: Visitor.Operation, a: i64, b: i64) i64 {
     };
 }
 
+fn compareI64(origin: i64, item: i64) std.math.Order {
+    return std.math.order(origin, item);
+}
+
 /// `_bisect`: the frame `delta` steps away from `origin`.
+///
+/// `bisect.bisect_right`/`bisect.bisect_left` are [`std.sort.upperBound`] and
+/// [`std.sort.lowerBound`].
 fn bisect(source: []const i64, origin: i64, delta: i64) i64 {
     var idx: i64 = undefined;
     if (delta >= 0) {
-        idx = @as(i64, @intCast(upperBound(source, origin))) + delta - 1;
+        idx = @as(i64, @intCast(std.sort.upperBound(i64, source, origin, compareI64))) + delta - 1;
     } else {
-        idx = @as(i64, @intCast(lowerBound(source, origin))) + delta;
+        idx = @as(i64, @intCast(std.sort.lowerBound(i64, source, origin, compareI64))) + delta;
     }
     const limit: i64 = @as(i64, @intCast(source.len)) - 1;
     idx = @max(0, @min(idx, limit));
     return source[@intCast(idx)];
-}
-
-/// `bisect.bisect_right`: first index whose value is `> origin`.
-fn upperBound(items: []const i64, origin: i64) usize {
-    var lo: usize = 0;
-    var hi: usize = items.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (items[mid] <= origin) lo = mid + 1 else hi = mid;
-    }
-    return lo;
-}
-
-/// `bisect.bisect_left`: first index whose value is `>= origin`.
-fn lowerBound(items: []const i64, origin: i64) usize {
-    var lo: usize = 0;
-    var hi: usize = items.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (items[mid] < origin) lo = mid + 1 else hi = mid;
-    }
-    return lo;
 }
 
 fn boundaryOf(event: *const Event, token: Token) i64 {
@@ -1238,14 +1223,6 @@ fn parseFraction(digits: []const u8) ?f64 {
     var scale: f64 = 1;
     for (0..digits.len) |_| scale *= 10;
     return @as(f64, @floatFromInt(value)) / scale;
-}
-
-/// `int(float_value)`: truncation toward zero.
-fn truncToInt(value: f64) i64 {
-    if (std.math.isNan(value)) return 0;
-    if (value >= 9.2e18) return std.math.maxInt(i64);
-    if (value <= -9.2e18) return std.math.minInt(i64);
-    return @intFromFloat(@trunc(value));
 }
 
 /// `ParseError.column()`: 1-based column, `pos - text.rindex("\n", 0, pos)`;

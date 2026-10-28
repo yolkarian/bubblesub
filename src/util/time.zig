@@ -61,10 +61,6 @@ pub const StrToMsError = error{InvalidTimeFormat};
 
 const TimeFormatError = error{InvalidTimeFormat};
 
-fn isDigit(c: u8) bool {
-    return c >= '0' and c <= '9';
-}
-
 /// Convert a human readable text in the form `[[+-]HH:]MM:SS.mmm` to PTS.
 ///
 /// The text is trimmed, the sign is optional, hours are optional and of
@@ -89,7 +85,7 @@ pub fn strToMs(text: []const u8) StrToMsError!i64 {
     // when the rest fails to parse: `"02:03.456"` is minutes:seconds while
     // `"1:02:03.456"` is hours:minutes:seconds. Try both readings.
     var i = start;
-    while (i < trimmed.len and isDigit(trimmed[i])) : (i += 1) {}
+    while (i < trimmed.len and std.ascii.isDigit(trimmed[i])) : (i += 1) {}
     if (i > start and i + 1 < trimmed.len and trimmed[i] == ':') {
         const after_hours = trimmed[i + 1 ..];
         var rest_i: usize = 0;
@@ -122,22 +118,24 @@ fn parseHmsRest(text: []const u8, i: *usize) ?Parts {
     if (i.* >= text.len or text[i.*] != '.') return null;
     i.* += 1;
     const millisecond = parseFixed(text, i, 3) orelse return null;
-    while (i.* < text.len and isDigit(text[i.*])) i.* += 1;
+    while (i.* < text.len and std.ascii.isDigit(text[i.*])) i.* += 1;
     if (i.* != text.len) return null;
     return Parts{ .minute = minute, .second = second, .millisecond = millisecond };
 }
 
 /// Reads exactly `count` digits (or `null`; `error` is signalled by the
 /// caller through a `null` return).
+///
+/// The slice must be digits only: [`std.fmt.parseUnsigned`] alone would also
+/// accept a `+` sign or `_` separators, which Python's `\d{2}` does not.
 fn parseFixed(text: []const u8, i: *usize, count: usize) ?i64 {
     if (i.* + count > text.len) return null;
-    var value: i64 = 0;
-    for (text[i.* .. i.* + count]) |c| {
-        if (!isDigit(c)) return null;
-        value = value * 10 + @as(i64, c - '0');
+    const digits = text[i.* .. i.* + count];
+    for (digits) |c| {
+        if (!std.ascii.isDigit(c)) return null;
     }
     i.* += count;
-    return value;
+    return std.fmt.parseUnsigned(i64, digits, 10) catch null;
 }
 
 const testing = std.testing;
