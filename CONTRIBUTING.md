@@ -62,7 +62,7 @@ and its own `test-<module>` step, declared in `build.zig` (`mods`):
 | `spell` | enchant-2 | `spell_check/` |
 | `api` | subtitles, undo, playback, GUI hooks, caches | `api/` |
 | `cmd` | built-in commands | `cmd/` |
-| `ui` | GTK 4 front-end, neovim RPC (msgpack-c) | `ui/` |
+| `ui` | GTK 4 front-end, neovim RPC (`zig-msgpack`) | `ui/` |
 | `plugin` | plugin host and C ABI | `pluginbase` + `api/cmd.py` |
 
 Rules of thumb, the same ones the Python program followed:
@@ -72,22 +72,29 @@ Rules of thumb, the same ones the Python program followed:
   module imports a module that is above it in `build.zig`'s `mods` list.
 - One file per Python module, keeping the file names; the mapping is listed in
   each module's `root.zig` doc comment.
-- What a C library provides is called directly, not reimplemented: the Zig
-  code only adds the glue the Python semantics need (where the original used
-  `pyyaml`, `re`, `pyfftw`, `Pillow` or `pynvim`, the port calls libyaml,
-  PCRE2 or msgpack-c, or uses the `num`, `zigimg` and `z2d` packages).
-- C libraries are translated into their own Zig modules by `build.zig`
-  (`c_gtk`, `c_glib`, `c_pcre2`, `c_yaml`, `c_ffms`, `c_ass`, ...); the headers
-  live in `src/c/`. Function-like C macros are not translated — call the
-  underlying function. When translate-c cannot process a header, the
-  header in `src/c/` declares the needed subset instead (`fftw.h`), and
-  mistranslated inline helpers are avoided in favour of exported functions
-  (msgpack-c's `msgpack_pack_object`).
+- Dependencies, in order of preference: the Zig standard library or an
+  existing Zig package, then a C library called directly, and only then code
+  of our own, limited to what neither provides (mostly the Python semantics
+  on top: argparse's abbreviations and messages, PyYAML's resolver, Python's
+  `int()`/`float()`, the ASS parsers).
+- Zig packages are pinned in `build.zig.zon` and registered in `build.zig`
+  (`zig_packages`): `zigimg` (PNG), `z2d` (compositing), `num` (FFT),
+  `zig-msgpack` (neovim RPC) and `zig-clap` (command line). `zig build`
+  downloads them on first use; `zig build --fetch` does it ahead of an
+  offline build.
+- C libraries remain where no Zig package does the job on Zig 0.17: libyaml
+  (PyYAML), PCRE2 (`re`), GLib (Unicode), libsndfile, libswscale (Lanczos
+  resize), and GTK, mpv, ffms2, libass and enchant. `build.zig` translates
+  each into its own module (`c_gtk`, `c_glib`, `c_pcre2`, `c_yaml`, `c_ffms`,
+  `c_ass`, ...) from a header in `src/c/`. Function-like C macros are not
+  translated — call the underlying function.
 - Doc comments (`///`, `//!`) replace docstrings. Errors carry no message:
   where the Python code raised a user-facing exception, return an error and
   record the text through the module's diagnostics (see `cfg/base.zig`).
-- Tests are `test` blocks in the module they cover, and they must stay
-  headless (`zig build test-ui` runs without a display).
+- Tests are `test` blocks in the module they cover, and they must run
+  headless (`zig build test-ui` runs without a display): a test that needs
+  GTK skips itself when `gtk_init_check` fails, and the Docker test image
+  runs it under Xvfb.
 
 ## Plugin development
 
