@@ -18,10 +18,7 @@ const c_libs = [_]CLib{
     .{ .name = "c_pcre2", .header = "src/c/pcre2.h", .libs = &.{"libpcre2-8"} },
     .{ .name = "c_yaml", .header = "src/c/yaml.h", .libs = &.{"yaml-0.1"} },
     .{ .name = "c_sndfile", .header = "src/c/sndfile.h", .libs = &.{"sndfile"} },
-    .{ .name = "c_fftw", .header = "src/c/fftw.h", .libs = &.{"fftw3f"} },
-    .{ .name = "c_png", .header = "src/c/png.h", .libs = &.{"libpng"} },
     .{ .name = "c_swscale", .header = "src/c/swscale.h", .libs = &.{ "libswscale", "libavutil" } },
-    .{ .name = "c_pixman", .header = "src/c/pixman.h", .libs = &.{"pixman-1"} },
 };
 
 /// Zig packages from `build.zig.zon`, registered under the module name the
@@ -58,9 +55,9 @@ const mods = [_]Mod{
     .{ .name = "ass_tags", .root = "src/ass_tags/root.zig", .deps = &.{"util"} },
     .{ .name = "fmt", .root = "src/fmt/root.zig", .deps = &.{ "util", "c_sndfile" } },
     .{ .name = "cfg", .root = "src/cfg/root.zig", .deps = &.{ "util", "c_yaml" } },
-    .{ .name = "media", .root = "src/media/root.zig", .deps = &.{ "util", "fmt", "c_ffms", "c_ass", "c_fftw", "c_png", "c_swscale", "c_pixman", "zigimg", "z2d", "num" } },
+    .{ .name = "media", .root = "src/media/root.zig", .deps = &.{ "util", "fmt", "c_ffms", "c_ass", "c_swscale", "zigimg", "z2d", "num" } },
     .{ .name = "spell", .root = "src/spell/root.zig", .deps = &.{ "util", "ass_tags", "c_enchant" } },
-    .{ .name = "api", .root = "src/api/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "c_pixman", "z2d", "zigimg" } },
+    .{ .name = "api", .root = "src/api/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "z2d" } },
     .{ .name = "cmd", .root = "src/cmd/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api" } },
     .{ .name = "plugin", .root = "src/plugin/root.zig", .deps = &.{ "util", "fmt", "cfg", "api", "cmd" }, .test_step = false },
     .{ .name = "ui", .root = "src/ui/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "cmd", "plugin", "c_gtk", "c_mpv", "msgpack" } },

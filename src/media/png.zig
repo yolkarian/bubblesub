@@ -1,6 +1,5 @@
-//! PNG screenshots, encoded and decoded by the `zigimg` package — the Zig
-//! replacement for the libpng calls `PIL.Image.save`/`Image.open` made in the
-//! Python code.
+//! PNG screenshots, encoded and decoded by the `zigimg` package — what
+//! `PIL.Image.save`/`Image.open` did in the Python code.
 //!
 //! [`encode`] wraps the caller's packed pixels in a `zigimg.Image`
 //! (`Image.fromRawPixels`) and lets `Image.writeToMemory` produce the file,

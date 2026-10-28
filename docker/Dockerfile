@@ -17,8 +17,8 @@ ENV SYSTEM_PACKAGES="\
     ca-certificates curl xz-utils git pkg-config"
 ENV BUBBLESUB_PACKAGES="\
     libgtk-4-dev libmpv-dev libffms2-dev libenchant-2-dev libass-dev \
-    libepoxy-dev librsvg2-common libyaml-dev libpcre2-dev libfftw3-dev \
-    libpng-dev libsndfile1-dev libswscale-dev libpixman-1-dev \
+    libepoxy-dev librsvg2-common libyaml-dev libpcre2-dev libsndfile1-dev \
+    libswscale-dev \
     hunspell-en-us fonts-dejavu-core fonts-noto-cjk"
 ENV TEST_PACKAGES="\
     xvfb xauth xdotool x11-utils imagemagick ffmpeg \
