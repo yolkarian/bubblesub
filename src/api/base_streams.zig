@@ -143,7 +143,10 @@ pub fn StreamsApi(comptime Stream: type) type {
         ///
         /// The streams are announced as unloaded while the current one is
         /// still set (Python keeps `_current_stream` until `switch_stream`),
-        /// and destroyed only after the listeners ran.
+        /// and destroyed only after the listeners ran. `current` is cleared
+        /// before the references are dropped: otherwise a worker's
+        /// `acquireCurrent` could pin a stream whose last reference is gone
+        /// and destroy it a second time.
         pub fn unloadAllStreams(self: *Self) void {
             self.mutex.lockUncancelable(self.ctx.io);
             var old = self.list;
@@ -155,14 +158,15 @@ pub fn StreamsApi(comptime Stream: type) type {
                 self.disconnectStream(stream);
                 self.stream_unloaded.emit(stream);
             }
-            // Destroy only after every listener saw every stream (Python drops
-            // the list first but lets the objects live until the GC runs).
-            for (old.items) |stream| stream.release();
 
             self.mutex.lockUncancelable(self.ctx.io);
             const had_current = self.current != null;
             self.current = null;
             self.mutex.unlock(self.ctx.io);
+
+            // Destroy only after every listener saw every stream (Python drops
+            // the list first but lets the objects live until the GC runs).
+            for (old.items) |stream| stream.release();
             if (had_current) self.current_stream_switched.emit(null);
         }
 
@@ -388,6 +392,8 @@ const FakeStream = struct {
     loaded: util.Signal(*FakeStream) = .{},
     changed: util.Signal(*FakeStream) = .{},
     errored: util.Signal(*FakeStream) = .{},
+    /// Runs when the last reference goes, before the stream is freed.
+    on_destroy: ?*DestroyProbe = null,
 
     fn create(gpa: Allocator, ctx: Context, path: []const u8) Allocator.Error!*FakeStream {
         const self = try gpa.create(FakeStream);
@@ -408,6 +414,7 @@ const FakeStream = struct {
 
     fn release(self: *FakeStream) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        if (self.on_destroy) |probe| probe.check();
         self.loaded.deinit(self.gpa);
         self.changed.deinit(self.gpa);
         self.errored.deinit(self.gpa);
@@ -421,6 +428,19 @@ const FakeStream = struct {
 
     fn failLoading(self: *FakeStream) void {
         self.errored.emit(self);
+    }
+};
+
+/// Plays a worker that calls `acquireCurrent` at the worst moment: while the
+/// stream it would get is being destroyed.
+const DestroyProbe = struct {
+    api: *StreamsApi(FakeStream),
+    /// What `acquireCurrent` returned during the destruction (not retained
+    /// for the caller: the stream is freed right after).
+    pinned: ?*FakeStream = null,
+
+    fn check(self: *DestroyProbe) void {
+        self.pinned = self.api.acquireCurrent() catch null;
     }
 };
 
@@ -704,6 +724,30 @@ test "unload_all_streams announces every stream then clears the current one" {
     const before = f.recorder.switched.items.len;
     api.unloadAllStreams();
     try testing.expectEqual(before, f.recorder.switched.items.len);
+}
+
+test "a stream destroyed by unload_all_streams cannot be acquired anymore" {
+    // `gui.terminated` unloads every stream on the main thread while the
+    // spectrogram worker still calls `acquireCurrent`. A stream must stop
+    // being current before its last reference goes; pinning it during its
+    // destruction made the worker destroy the ffms2 source a second time.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.mkv", .data = "one" });
+    const path = try tmpPath(tmp.dir, testing.allocator, "a.mkv");
+    defer testing.allocator.free(path);
+
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const api = &f.api;
+
+    _ = try api.loadStream(path, true);
+    var probe: DestroyProbe = .{ .api = api };
+    (try api.currentStream()).on_destroy = &probe;
+    api.unloadAllStreams();
+    // Compared without printing: on failure the pointer is already freed.
+    try testing.expect(probe.pinned == null);
 }
 
 test "acquired references survive an unload" {
