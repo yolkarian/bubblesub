@@ -629,9 +629,10 @@ pub const VimTextEdit = struct {
     vim_mode_enabled: bool = false,
     /// `vim_arguments` (e.g. `-u <nvimrc>`).
     vim_arguments: std.ArrayList([]u8) = .empty,
-    /// `_signals_connected` of the original: while it is zero, the widget
-    /// ignores its own text changes.
-    signals_connected: usize = 1,
+    /// `_signals_connected` of the original: the widget's own changes run in
+    /// `_ignore_ui_signals` scopes that lower it (they nest), and its reaction
+    /// to outside text changes only runs while it is positive.
+    signals_connected: isize = 1,
 
     on_changed: ?*const ChangedCallback = null,
     on_changed_ctx: ?*anyopaque = null,
@@ -733,8 +734,8 @@ pub const VimTextEdit = struct {
         self.vim_mode_enabled = enabled;
         self.restartSession();
         if (self.vim_mode_enabled and self.nvim != null) {
-            self.signals_connected += 1;
-            defer self.signals_connected -= 1;
+            self.signals_connected -= 1;
+            defer self.signals_connected += 1;
             self.syncUi() catch self.restartSession();
         }
     }
@@ -755,14 +756,10 @@ pub const VimTextEdit = struct {
         return gpa.dupe(u8, std.mem.span(raw));
     }
 
-    /// Replaces the text without notifying the `textChanged` listener.
+    /// Replaces the text (`setPlainText`). Like any change the widget did not
+    /// make itself, it is pushed into neovim in vim mode, and the `textChanged`
+    /// listener sees it.
     pub fn setText(self: *VimTextEdit, text: []const u8) void {
-        self.signals_connected += 1;
-        defer self.signals_connected -= 1;
-        self.writeText(text);
-    }
-
-    fn writeText(self: *VimTextEdit, text: []const u8) void {
         const z = self.gpa.dupeSentinel(u8, text, 0) catch return;
         defer self.gpa.free(z);
         c.gtk_text_buffer_set_text(self.buffer, z.ptr, @intCast(text.len));
@@ -779,8 +776,8 @@ pub const VimTextEdit = struct {
     /// `reset()`: leave insert mode and re-sync.
     pub fn reset(self: *VimTextEdit) void {
         if (!self.vim_mode_enabled or self.nvim == null) return;
-        self.signals_connected += 1;
-        defer self.signals_connected -= 1;
+        self.signals_connected -= 1;
+        defer self.signals_connected += 1;
         self.withReconnectGuard(struct {
             fn run(edit: *VimTextEdit) SessionError!void {
                 const session = edit.nvim orelse return;
@@ -849,8 +846,8 @@ pub const VimTextEdit = struct {
         self.nvim = session;
 
         // `_restart_session` syncs the editor into the fresh buffer.
-        self.signals_connected += 1;
-        defer self.signals_connected -= 1;
+        self.signals_connected -= 1;
+        defer self.signals_connected += 1;
         self.syncUi() catch {
             self.stopSession();
         };
@@ -908,7 +905,7 @@ pub const VimTextEdit = struct {
         // Qt's `setPlainText` also moves the cursor; place it afterwards.
         const cursor = relPosToAbsPos(lines, end.row, end.col);
         if (!std.mem.eql(u8, current, joined)) {
-            self.writeText(joined);
+            self.setText(joined);
         } else {
             var iter: c.GtkTextIter = undefined;
             c.gtk_text_buffer_get_iter_at_offset(self.buffer, &iter, @intCast(cursor));
@@ -980,14 +977,18 @@ pub const VimTextEdit = struct {
 fn onBufferChanged(buffer: ?*c.GtkTextBuffer, data: ?*anyopaque) callconv(.c) void {
     _ = buffer;
     const self: *VimTextEdit = @ptrCast(@alignCast(data));
-    if (self.signals_connected == 0) return;
 
-    if (self.vim_mode_enabled and self.nvim != null) {
-        self.signals_connected += 1;
-        defer self.signals_connected -= 1;
+    // `_text_changed`: an outside change (the editor writing a subtitle)
+    // replaces neovim's buffer. The widget's own resyncs from neovim must
+    // not come back here: the push leaves insert mode.
+    if (self.signals_connected > 0 and self.vim_mode_enabled and self.nvim != null) {
+        self.signals_connected -= 1;
+        defer self.signals_connected += 1;
         self.pushTextToSession();
     }
 
+    // The mapper's own `textChanged` connection is not gated: typed text
+    // reaches the model through the widget's resyncs.
     if (self.on_changed) |func| {
         if (self.on_changed_ctx) |ctx| {
             const text = self.bufferText(self.gpa) catch return;
@@ -1003,8 +1004,8 @@ fn onFocusChanged(view: ?*c.GObject, pspec: ?*c.GParamSpec, data: ?*anyopaque) c
     const focused = c.gtk_widget_has_focus(@ptrCast(view)) != 0;
     if (!focused) return;
     if (!self.vim_mode_enabled or self.nvim == null) return;
-    self.signals_connected += 1;
-    defer self.signals_connected -= 1;
+    self.signals_connected -= 1;
+    defer self.signals_connected += 1;
     self.syncUi() catch self.restartSession();
 }
 
@@ -1026,8 +1027,8 @@ fn onKeyPressed(
 pub fn handleKey(self: *VimTextEdit, keyval: c.guint, state: c.GdkModifierType) bool {
     const session = self.nvim orelse return false;
 
-    self.signals_connected += 1;
-    defer self.signals_connected -= 1;
+    self.signals_connected -= 1;
+    defer self.signals_connected += 1;
 
     const result = forwardKey(self, session, keyval, state);
     result catch {
@@ -1318,6 +1319,34 @@ test "neovim drives the buffer like VimTextEdit" {
     }
 }
 
+test "typing stays in insert mode across the widget's own resyncs" {
+    // Every key press resyncs the text view from neovim. Taking that write
+    // for an outside edit pushed the text back with <Esc>: neovim left insert
+    // mode after the first typed character and ran the rest as commands.
+    if (c.gtk_init_check() == 0) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const edit = try VimTextEdit.create(gpa, testing.io);
+    const widget = edit.root();
+    _ = c.g_object_ref_sink(@ptrCast(widget));
+    defer c.g_object_unref(@ptrCast(widget));
+    defer edit.destroy();
+
+    try edit.setVimArguments(&.{ "-u", "NONE" });
+    edit.setVimModeEnabled(true);
+    const session = edit.nvim orelse return error.SkipZigTest;
+    if (session.child.id) |pid| spawnDeadline(pid, deadline_ms);
+    defer if (deadline_guard) |flag| flag.store(true, .monotonic);
+
+    // The editor showing a subtitle: the text reaches neovim.
+    edit.setText("Second line");
+    for ("A xy") |char| _ = handleKey(edit, c.gdk_unicode_to_keyval(char), 0);
+    _ = handleKey(edit, c.GDK_KEY_Escape, 0);
+
+    const text = try edit.bufferText(gpa);
+    defer gpa.free(text);
+    try testing.expectEqualStrings("Second line xy", text);
+}
+
 /// Kills `pid` after `ms` milliseconds unless the test finished first; the
 /// detached thread only touches an atomic flag and the pid, both static, so it
 /// may outlive the session.
@@ -1341,6 +1370,7 @@ fn spawnDeadline(nvim_pid: std.posix.pid_t, ms: u64) void {
     };
     Watchdog.child_pid = nvim_pid;
     Watchdog.deadline = ms;
+    Watchdog.done.store(false, .monotonic);
     const deadline_thread = std.Thread.spawn(.{}, Watchdog.run, .{}) catch return;
     deadline_thread.detach();
     deadline_guard = &Watchdog.done;
