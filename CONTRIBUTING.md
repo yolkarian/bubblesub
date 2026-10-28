@@ -58,7 +58,7 @@ and its own `test-<module>` step, declared in `build.zig` (`mods`):
 | `fmt` | ASS model/reader/writer, WAV writer (libsndfile) | `ass_parser`, `fmt/wav.py` |
 | `ass_tags` | override-tag parser and composer | `ass_tag_parser` |
 | `cfg` | options, hotkeys, menus, YAML (libyaml) | `cfg/` |
-| `media` | ffms2, FFT (FFTW), libass rendering (pixman, libswscale), PNG (libpng) | `ffms2`/`numpy`/`ass_renderer` usage |
+| `media` | ffms2, FFT (`num`), libass rendering (`z2d`, libswscale), PNG (`zigimg`) | `ffms2`/`numpy`/`ass_renderer` usage |
 | `spell` | enchant-2 | `spell_check/` |
 | `api` | subtitles, undo, playback, GUI hooks, caches | `api/` |
 | `cmd` | built-in commands | `cmd/` |
@@ -75,7 +75,7 @@ Rules of thumb, the same ones the Python program followed:
 - What a C library provides is called directly, not reimplemented: the Zig
   code only adds the glue the Python semantics need (where the original used
   `pyyaml`, `re`, `pyfftw`, `Pillow` or `pynvim`, the port calls libyaml,
-  PCRE2, FFTW, libpng or msgpack-c).
+  PCRE2 or msgpack-c, or uses the `num`, `zigimg` and `z2d` packages).
 - C libraries are translated into their own Zig modules by `build.zig`
   (`c_gtk`, `c_glib`, `c_pcre2`, `c_yaml`, `c_ffms`, `c_ass`, ...); the headers
   live in `src/c/`. Function-like C macros are not translated — call the

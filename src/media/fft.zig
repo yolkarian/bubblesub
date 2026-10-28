@@ -1,8 +1,9 @@
-//! FFT of the spectrogram windows, computed by FFTW3 single precision
-//! (`libfftw3f`) — the library `pyfftw` wrapped in the Python program
-//! (`bubblesub/ui/audio/audio_preview.py`, `SpectrumWorker`).
+//! Real-input FFT of the spectrogram windows, computed by the `num` package's
+//! `num.fft.fft` — the Zig replacement for the FFTW3 single-precision plans
+//! `pyfftw` drove in the Python program (`bubblesub/ui/audio/audio_preview.py`,
+//! `SpectrumWorker`).
 //!
-//! The Python worker kept one plan for the whole session:
+//! The Python worker kept one FFTW plan for the whole session:
 //!
 //! ```python
 //! self._input = pyfftw.empty_aligned(2 << DERIVATION_SIZE, dtype=np.float32)
@@ -10,136 +11,105 @@
 //! self._fftw = pyfftw.FFTW(self._input, self._output, flags=("FFTW_MEASURE",))
 //! ```
 //!
-//! [`R2C`] is that plan: `fftwf_plan_dft_r2c_1d` with `FFTW_MEASURE` over two
-//! `fftwf_malloc`'d (aligned) arrays, executed with
-//! `fftwf_execute_dft_r2c`. FFTW's planner is not thread-safe, so plans are
-//! created and destroyed under one process-wide mutex; execution is
-//! thread-safe and runs on the spectrogram worker thread.
+//! [`Transform`] is that workspace without the plan: it owns the `n` real input
+//! samples as a `num.Array` and the full complex spectrum the last
+//! [`Transform.execute`] produced, and exposes the `n // 2 + 1` bins of
+//! `numpy.fft.rfft`. `num` has no planner state, so no mutex is involved and
+//! different transforms are independent.
 //!
 //! The non-FFT helpers the audio preview needs from numpy (`linspace`,
 //! `round`) live here too, next to their users.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const c = @import("c_fftw");
+const num = @import("num");
 
-pub const Error = error{
-    /// A transform length of zero (or one that does not fit `c_int`).
+pub const Error = num.ShapeError || num.DTypeError || num.IndexError || Allocator.Error || error{
+    /// A transform length of zero.
     InvalidLength,
-    /// `fftwf_alloc_real`/`fftwf_alloc_complex` returned NULL.
-    OutOfMemory,
-    /// `fftwf_plan_dft_r2c_1d` returned NULL.
-    PlanFailed,
 };
 
-/// Guards every call into FFTW's planner (`fftwf_plan_dft_r2c_1d`,
-/// `fftwf_destroy_plan`): the planner keeps process-global state and is not
-/// thread-safe, while transform execution is.
-var planner_mutex: std.c.pthread_mutex_t = std.c.PTHREAD_MUTEX_INITIALIZER;
+/// A complex sample — `numpy.complex64`. `num.fft.fft` returns this type for
+/// `f32` input (`num.fft.Complex64`, which is `std.math.Complex(f32)`).
+pub const Complex = num.fft.Complex64;
 
-fn lockPlanner() void {
-    _ = std.c.pthread_mutex_lock(&planner_mutex);
+/// `abs()` in `f64`: `sqrt(re² + im²)` of the `f32` parts, the magnitude the
+/// spectrogram colours (kept in double precision, as the numpy code computed
+/// it).
+pub fn magnitude(bin: Complex) f64 {
+    const re: f64 = bin.re;
+    const im: f64 = bin.im;
+    return @sqrt(re * re + im * im);
 }
 
-fn unlockPlanner() void {
-    _ = std.c.pthread_mutex_unlock(&planner_mutex);
-}
-
-/// A complex sample — `numpy.complex64`, the element type of FFTW's
-/// `fftwf_complex` (two `float`s).
-pub const Complex = extern struct {
-    re: f32 = 0,
-    im: f32 = 0,
-
-    /// `abs()`: `sqrt(re² + im²)`, the magnitude the spectrogram colours.
-    pub fn magnitude(self: Complex) f64 {
-        const re: f64 = self.re;
-        const im: f64 = self.im;
-        return @sqrt(re * re + im * im);
-    }
-};
-
-/// Number of frequency bins an r2c transform of `n` real samples produces
+/// Number of frequency bins a transform of `n` real samples exposes
 /// (`numpy.fft.rfft` returns `n // 2 + 1`).
 pub fn binCount(n: usize) usize {
     std.debug.assert(n > 0);
     return n / 2 + 1;
 }
 
-/// One reusable real-to-complex transform of `n` samples: the
-/// `pyfftw.FFTW` object of the Python worker.
+/// One reusable transform of `n` real samples: the `pyfftw.FFTW` object of the
+/// Python worker, minus the plan.
 ///
-/// The input and output arrays live inside the plan object (FFTW allocates
-/// them with `fftwf_malloc`, which aligns them for the SIMD codelets
-/// `FFTW_MEASURE` may pick), so callers fill [`inputSamples`] and read
-/// [`bins`] after [`execute`].
-pub const R2C = struct {
-    handle: c.fftwf_plan = null,
-    input: [*]f32 = undefined,
-    output: [*]Complex = undefined,
-    n: usize = 0,
+/// The `n` input samples live in a `num.Array` the caller fills through
+/// [`inputSamples`], so consecutive columns reuse the same buffer exactly like
+/// the Python worker's `self._input`; [`execute`] replaces the owned spectrum
+/// and [`bins`] exposes its lower half.
+pub const Transform = struct {
+    n: usize,
+    /// `n` `f32` samples, `self.input.asSlice(f32)`.
+    input: num.Array,
+    /// The last `num.fft.fft` result: `n` `c64` bins, owned.
+    spectrum: ?num.Array = null,
 
-    /// Plans a transform of `n` samples with `FFTW_MEASURE` — the flag the
-    /// Python code passed to `pyfftw.FFTW`. Planning overwrites the input
-    /// array (FFTW measures with real data).
-    pub fn init(n: usize) Error!R2C {
-        if (n == 0 or n > std.math.maxInt(c_int)) return error.InvalidLength;
-        const bin_count = binCount(n);
-
-        const input_ptr = c.fftwf_alloc_real(n);
-        if (input_ptr == null) return error.OutOfMemory;
-        const input: [*]f32 = @ptrCast(input_ptr);
-        errdefer c.fftwf_free(input);
-
-        const output_ptr = c.fftwf_alloc_complex(bin_count);
-        if (output_ptr == null) return error.OutOfMemory;
-        const output: [*]Complex = @ptrCast(output_ptr);
-        errdefer c.fftwf_free(output);
-
-        lockPlanner();
-        const handle = c.fftwf_plan_dft_r2c_1d(@intCast(n), input, output_ptr, c.FFTW_MEASURE);
-        unlockPlanner();
-        if (handle == null) return error.PlanFailed;
-
-        return .{ .handle = handle, .input = input, .output = output, .n = n };
+    pub fn init(gpa: Allocator, n: usize) Error!Transform {
+        if (n == 0) return error.InvalidLength;
+        const input = try num.zeros(gpa, .{ .shape = &.{n}, .dtype = .f32 });
+        return .{ .n = n, .input = input };
     }
 
-    /// Releases the plan and its arrays. Idempotent, so a caller can drop a
-    /// workspace twice without leaking or double-freeing.
-    pub fn deinit(self: *R2C) void {
-        if (self.handle != null) {
-            // Destroying a plan also touches FFTW's global planner state.
-            lockPlanner();
-            c.fftwf_destroy_plan(self.handle);
-            unlockPlanner();
-            self.handle = null;
-        }
-        if (self.n != 0) {
-            c.fftwf_free(self.input);
-            c.fftwf_free(self.output);
-            self.n = 0;
-        }
+    /// Releases the input samples and the last spectrum. Idempotent, so a
+    /// caller can drop a workspace twice without leaking or double-freeing.
+    pub fn deinit(self: *Transform) void {
+        if (self.n == 0) return;
+        self.input.deinit();
+        if (self.spectrum) |*spectrum| spectrum.deinit();
+        self.spectrum = null;
+        self.n = 0;
     }
 
-    /// The `n` real samples to transform; the transform clobbers them.
-    pub fn inputSamples(self: *R2C) []f32 {
-        return self.input[0..self.n];
+    /// The `n` real samples to transform; [`execute`] reads them.
+    pub fn inputSamples(self: *Transform) []f32 {
+        // A freshly allocated 1-D `num.Array` is always contiguous.
+        return self.input.asSlice(f32) catch unreachable;
     }
 
-    /// The `n // 2 + 1` frequency-domain samples of the last [`execute`].
-    pub fn bins(self: *const R2C) []const Complex {
-        return self.output[0..binCount(self.n)];
+    /// The `n // 2 + 1` frequency-domain samples of the last [`execute`]
+    /// (empty before the first one) — the `numpy.fft.rfft` half of the
+    /// spectrum.
+    pub fn bins(self: *const Transform) []const Complex {
+        const spectrum = self.spectrum orelse return &.{};
+        // Same contiguous-1-D invariant as in `inputSamples`.
+        const all = spectrum.asConstSlice(Complex) catch unreachable;
+        return all[0..binCount(self.n)];
     }
 
-    /// Runs the transform on the planned arrays; may be called from any
-    /// thread (only planning is serialized).
-    pub fn execute(self: *R2C) void {
-        c.fftwf_execute_dft_r2c(self.handle, self.input, @ptrCast(self.output));
+    /// Computes the spectrum of [`inputSamples`] with `num.fft.fft`.
+    pub fn execute(self: *Transform) Error!void {
+        const spectrum = try num.fft.fft(self.input, .{});
+        if (self.spectrum) |*old| old.deinit();
+        self.spectrum = spectrum;
     }
 };
 
 /// `numpy.linspace(start, stop, count)` — the x-coordinate generator the audio
 /// preview uses to map pixels to PTS. `count == 1` yields `start`, like numpy.
+///
+/// `num.array.linspace` computes `start + i * step` for every element and
+/// leaves the last one at that value, while numpy pins the endpoints
+/// (`y[-1] = stop`); the pixel-to-PTS mapping depends on the exact `stop`, so
+/// the numpy arithmetic is kept here.
 pub fn linspace(gpa: Allocator, start: f64, stop: f64, count: usize) Allocator.Error![]f64 {
     const out = try gpa.alloc(f64, count);
     if (count == 0) return out;
@@ -158,8 +128,8 @@ pub fn linspace(gpa: Allocator, start: f64, stop: f64, count: usize) Allocator.E
 }
 
 /// `numpy.round(x)` for one value — numpy rounds halves to the nearest *even*
-/// integer, unlike Zig's `@round` (which rounds halves away from zero) and
-/// unlike Python's `round` only for negative halves (which agree here).
+/// integer, unlike Zig's `@round` (halves away from zero) and `num.round`
+/// (which is `@round`).
 pub fn roundHalfEven(x: f64) f64 {
     const base = @floor(x);
     const fraction = x - base;
@@ -175,7 +145,8 @@ pub fn roundHalfEven(x: f64) f64 {
 
 const testing = std.testing;
 
-/// Reference r2c transform, evaluated straight from the DFT definition.
+/// Reference transform, evaluated straight from the DFT definition and cut
+/// down to the bins of a real-input transform.
 fn naiveR2C(allocator: Allocator, input: []const f32) ![]Complex {
     const bins = binCount(input.len);
     const out = try allocator.alloc(Complex, bins);
@@ -205,9 +176,10 @@ fn fillSine(samples: []f32, bin: usize, amplitude: f64) void {
     }
 }
 
-test "r2c matches the dft definition for arbitrary lengths" {
+test "the transform matches the dft definition for arbitrary lengths" {
     const gpa = testing.allocator;
-    // FFTW handles every length; these are deliberately not powers of two.
+    // `num.fft.fft` handles every length (radix-2 above a power of two, the
+    // direct DFT otherwise); these are deliberately mixed.
     const cases = [_][]const f32{
         &.{1},
         &.{ 1, -2, 3 },
@@ -216,106 +188,101 @@ test "r2c matches the dft definition for arbitrary lengths" {
     };
 
     for (cases) |input| {
-        var plan = try R2C.init(input.len);
-        defer plan.deinit();
-        @memcpy(plan.inputSamples(), input);
-        plan.execute();
+        var transform = try Transform.init(gpa, input.len);
+        defer transform.deinit();
+        @memcpy(transform.inputSamples(), input);
+        try transform.execute();
 
         const expected = try naiveR2C(gpa, input);
         defer gpa.free(expected);
-        try testing.expectEqual(binCount(input.len), plan.bins().len);
-        for (expected, plan.bins()) |want, got| {
+        try testing.expectEqual(binCount(input.len), transform.bins().len);
+        for (expected, transform.bins()) |want, got| {
             try testing.expectApproxEqAbs(want.re, got.re, 1e-4);
             try testing.expectApproxEqAbs(want.im, got.im, 1e-4);
         }
     }
 }
 
-test "r2c of a bin-centred sine peaks in the matching bin" {
+test "a bin-centred sine peaks in the matching bin" {
     const n = 2048;
     const bin = 64;
-    const allocator = testing.allocator;
 
-    var plan = try R2C.init(n);
-    defer plan.deinit();
-    fillSine(plan.inputSamples(), bin, 0.05);
-    plan.execute();
+    var transform = try Transform.init(testing.allocator, n);
+    defer transform.deinit();
+    fillSine(transform.inputSamples(), bin, 0.05);
+    try transform.execute();
 
-    const bins = plan.bins();
+    const bins = transform.bins();
     try testing.expectEqual(@as(usize, 1025), bins.len);
 
     var peak: usize = 0;
     for (bins, 0..) |value, k| {
-        if (value.magnitude() > bins[peak].magnitude()) peak = k;
+        if (magnitude(value) > magnitude(bins[peak])) peak = k;
     }
     try testing.expectEqual(@as(usize, bin), peak);
     // A real sine of amplitude A leaves A·N/2 in its bin.
-    try testing.expectApproxEqAbs(@as(f64, n) * 0.05 / 2.0, bins[bin].magnitude(), 1e-2);
-    _ = allocator;
+    try testing.expectApproxEqAbs(@as(f64, n) * 0.05 / 2.0, magnitude(bins[bin]), 1e-2);
 }
 
-test "r2c of silence is zero" {
-    var plan = try R2C.init(256);
-    defer plan.deinit();
-    @memset(plan.inputSamples(), 0);
-    plan.execute();
-    for (plan.bins()) |value| {
+test "silence is zero" {
+    var transform = try Transform.init(testing.allocator, 256);
+    defer transform.deinit();
+    @memset(transform.inputSamples(), 0);
+    try transform.execute();
+    for (transform.bins()) |value| {
         try testing.expectEqual(@as(f32, 0), value.re);
         try testing.expectEqual(@as(f32, 0), value.im);
     }
 }
 
 test "the input buffer survives between executions" {
-    // The Python worker reused `self._input` across columns; the plan owns the
-    // same kind of persistent array here.
-    var plan = try R2C.init(16);
-    defer plan.deinit();
+    // The Python worker reused `self._input` across columns; the transform owns
+    // the same kind of persistent array here.
+    var transform = try Transform.init(testing.allocator, 16);
+    defer transform.deinit();
 
-    fillSine(plan.inputSamples(), 1, 1);
-    plan.execute();
-    const first = plan.bins()[1].magnitude();
+    fillSine(transform.inputSamples(), 1, 1);
+    try transform.execute();
+    const first = magnitude(transform.bins()[1]);
     try testing.expect(first > 1);
 
     // A second run without touching the input reproduces the result.
-    plan.execute();
-    try testing.expectApproxEqAbs(first, plan.bins()[1].magnitude(), 1e-6);
+    try transform.execute();
+    try testing.expectApproxEqAbs(first, magnitude(transform.bins()[1]), 1e-6);
 
     // And rewriting it changes the next result.
-    @memset(plan.inputSamples(), 0);
-    plan.execute();
-    try testing.expectEqual(@as(f64, 0), plan.bins()[1].magnitude());
+    @memset(transform.inputSamples(), 0);
+    try transform.execute();
+    try testing.expectEqual(@as(f64, 0), magnitude(transform.bins()[1]));
 }
 
-test "rejects a zero and an oversized length" {
-    try testing.expectError(error.InvalidLength, R2C.init(0));
-    try testing.expectError(
-        error.InvalidLength,
-        R2C.init(@as(usize, std.math.maxInt(c_int)) + 1),
-    );
+test "rejects a zero length" {
+    try testing.expectError(error.InvalidLength, Transform.init(testing.allocator, 0));
 }
 
 test "deinit twice is harmless" {
-    var plan = try R2C.init(8);
-    plan.deinit();
-    plan.deinit();
+    var transform = try Transform.init(testing.allocator, 8);
+    try transform.execute();
+    transform.deinit();
+    transform.deinit();
 }
 
-// Plans are created concurrently here: FFTW's planner is serialized by the
-// module mutex, and the transforms run on their own threads.
-test "plans can be created and executed on several threads" {
+// Transforms are independent (num keeps no shared planner state), so they can
+// be created and executed on several threads at once.
+test "transforms can be created and executed on several threads" {
     const Worker = struct {
         const result = struct { bin: usize, magnitude: f64 };
 
         fn run(n: usize, bin: usize, out: *result) void {
-            var plan = R2C.init(n) catch return;
-            defer plan.deinit();
-            fillSine(plan.inputSamples(), bin, 1);
-            plan.execute();
+            var transform = Transform.init(testing.allocator, n) catch return;
+            defer transform.deinit();
+            fillSine(transform.inputSamples(), bin, 1);
+            transform.execute() catch return;
             var peak: usize = 0;
-            for (plan.bins(), 0..) |value, k| {
-                if (value.magnitude() > plan.bins()[peak].magnitude()) peak = k;
+            for (transform.bins(), 0..) |value, k| {
+                if (magnitude(value) > magnitude(transform.bins()[peak])) peak = k;
             }
-            out.* = .{ .bin = peak, .magnitude = plan.bins()[bin].magnitude() };
+            out.* = .{ .bin = peak, .magnitude = magnitude(transform.bins()[bin]) };
         }
     };
 

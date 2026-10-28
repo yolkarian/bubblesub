@@ -19,8 +19,8 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const media = @import("media");
-const pixman = @import("c_pixman");
 const util = @import("util");
+const z2d = @import("z2d");
 
 const base_streams = @import("base_streams.zig");
 const LogApi = @import("log.zig").LogApi;
@@ -38,6 +38,9 @@ pub const BadFrame = error{BadFrame};
 
 /// `ValueError("cannot take a screenshot at negative resolution")`.
 pub const BadResolution = error{BadResolution};
+
+/// A dimension does not fit z2d's `i32` geometry.
+pub const ResolutionTooLarge = error{ResolutionTooLarge};
 
 /// `timecodes.index(pts)`: the aligned PTS is not one of the frame PTS (a
 /// `ValueError` in Python).
@@ -287,8 +290,8 @@ pub const VideoStream = struct {
         const frame_pts = try self.timecodes();
         if (frame_pts.len == 0) return pts;
         const max_index = frame_pts.len - 1;
-        const right = upperBound(frame_pts, pts);
-        const left = lowerBound(frame_pts, pts);
+        const right = std.sort.upperBound(i64, frame_pts, pts, compareI64);
+        const left = std.sort.lowerBound(i64, frame_pts, pts, compareI64);
         const idx1: usize = @min(max_index, if (right == 0) 0 else right - 1);
         const idx2: usize = @min(max_index, left);
         const candidate1 = frame_pts[idx1];
@@ -304,7 +307,7 @@ pub const VideoStream = struct {
     pub fn alignPtsToPrevFrame(self: *Self, pts: i64) VideoStreamUnavailable!i64 {
         const frame_pts = try self.timecodes();
         if (frame_pts.len == 0) return pts;
-        const right = upperBound(frame_pts, pts);
+        const right = std.sort.upperBound(i64, frame_pts, pts, compareI64);
         // `bisect_right(...) - 1 == -1`: Python then indexes `frame_pts[-1]`,
         // but `pts` is smaller than every timecode there, so it is returned.
         if (right == 0) return pts;
@@ -320,7 +323,7 @@ pub const VideoStream = struct {
     pub fn alignPtsToNextFrame(self: *Self, pts: i64) VideoStreamUnavailable!i64 {
         const frame_pts = try self.timecodes();
         if (frame_pts.len == 0) return pts;
-        const idx = lowerBound(frame_pts, pts);
+        const idx = std.sort.lowerBound(i64, frame_pts, pts, compareI64);
         if (idx >= frame_pts.len) return pts;
         if (pts < 0) return frame_pts[0];
         return frame_pts[idx];
@@ -332,7 +335,7 @@ pub const VideoStream = struct {
     pub fn frameIdxFromPts(self: *Self, pts: f64) VideoStreamUnavailable!i64 {
         const frame_pts = try self.timecodes();
         if (frame_pts.len == 0) return -1;
-        const right = upperBoundFloat(frame_pts, pts);
+        const right = std.sort.upperBound(i64, frame_pts, pts, compareToFloat);
         return @max(@as(i64, @intCast(right)) - 1, 0);
     }
 
@@ -405,7 +408,7 @@ pub const VideoStream = struct {
 
         const aligned = try self.alignPtsToPrevFrame(pts);
         const frame_pts = try self.timecodes();
-        const frame_idx = indexOfScalar(frame_pts, aligned) orelse {
+        const frame_idx = std.mem.indexOfScalar(i64, frame_pts, aligned) orelse {
             self.setMessage("{d} is not in list", .{aligned});
             return error.BadFrameIndex;
         };
@@ -416,7 +419,7 @@ pub const VideoStream = struct {
         try self.getFrame(@intCast(frame_idx), grab_width, grab_height, frame);
 
         if (!include_subs) {
-            try writePng(self.gpa, self.ctx.io, path, grab_width, grab_height, frame);
+            try media.png.writeFile(self.gpa, self.ctx.io, path, grab_width, grab_height, 3, frame);
             return;
         }
 
@@ -434,7 +437,7 @@ pub const VideoStream = struct {
         defer self.gpa.free(composited);
         try compositeSubtitles(self.gpa, grab_width, grab_height, frame, subs, composited);
 
-        try writePng(self.gpa, self.ctx.io, path, grab_width, grab_height, composited);
+        try media.png.writeFile(self.gpa, self.ctx.io, path, grab_width, grab_height, 3, composited);
     }
 
     // -- internals ---------------------------------------------------------
@@ -534,45 +537,19 @@ pub const VideoStream = struct {
     }
 };
 
-/// `bisect.bisect_right` for i64: first index whose value is `> value`.
-pub fn upperBound(items: []const i64, value: i64) usize {
-    var lo: usize = 0;
-    var hi: usize = items.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (items[mid] <= value) lo = mid + 1 else hi = mid;
-    }
-    return lo;
+/// `std.math.order` for the concrete `i64` frame PTS type `std.sort` needs.
+fn compareI64(context: i64, item: i64) std.math.Order {
+    return std.math.order(context, item);
 }
 
-/// `bisect.bisect_right` with a float probe (numpy semantics on a sorted
-/// integer array).
-pub fn upperBoundFloat(items: []const i64, value: f64) usize {
-    var lo: usize = 0;
-    var hi: usize = items.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (@as(f64, @floatFromInt(items[mid])) <= value) lo = mid + 1 else hi = mid;
-    }
-    return lo;
-}
-
-/// `bisect.bisect_left` for i64: first index whose value is `>= value`.
-pub fn lowerBound(items: []const i64, value: i64) usize {
-    var lo: usize = 0;
-    var hi: usize = items.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (items[mid] < value) lo = mid + 1 else hi = mid;
-    }
-    return lo;
-}
-
-fn indexOfScalar(items: []const i64, value: i64) ?usize {
-    for (items, 0..) |item, index| {
-        if (item == value) return index;
-    }
-    return null;
+/// Order of a frame PTS against a float probe (`np.searchsorted` on a sorted
+/// integer array with a float value).
+///
+/// A NaN probe compares below every timecode, which makes
+/// `std.sort.upperBound` return 0 — `std.math.order` would trap on NaN.
+fn compareToFloat(pts: f64, timecode: i64) std.math.Order {
+    if (std.math.isNan(pts)) return .lt;
+    return std.math.order(pts, @as(f64, @floatFromInt(timecode)));
 }
 
 /// `PIL.Image.composite(subs_image, image, subs_image)`.
@@ -581,12 +558,12 @@ fn indexOfScalar(items: []const i64, value: i64) ?usize {
 /// mask)`; with an RGBA mask `Image.paste` blends with the mask's alpha band:
 /// `out = (src * alpha + dst * (255 - alpha)) / 255` per channel, where the
 /// subtitle layer is premultiplied (libass already scaled its colour by the
-/// coverage), which makes it exactly the premultiplied "over" operator. That
-/// is `pixman_image_composite32(PIXMAN_OP_OVER, ...)`.
+/// coverage), which makes it exactly the premultiplied "over" operator.
 ///
-/// pixman addresses pixels through 32-bit rows, so the frame is staged in an
-/// RGBA buffer (alpha 255, i.e. an opaque backdrop) and the colour channels
-/// are copied out afterwards.
+/// z2d's `src_over` does that arithmetic: the frame is staged as an opaque
+/// `image_surface_rgba` destination, the subtitle layer an
+/// `image_surface_rgba` source, and `Surface.composite` runs the operation over
+/// the whole canvas; the colour channels are copied out afterwards.
 fn compositeSubtitles(
     gpa: Allocator,
     width: u32,
@@ -600,67 +577,48 @@ fn compositeSubtitles(
     std.debug.assert(frame.len == pixels * 3);
     std.debug.assert(subs_rgba.len == pixels * 4);
     if (width == 0 or height == 0) return;
+    if (width > std.math.maxInt(i32) or height > std.math.maxInt(i32)) {
+        return error.ResolutionTooLarge;
+    }
 
-    // One pixel is four bytes; the buffer holds `height` rows of them.
-    const stride = @as(usize, width) * 4;
-    const byte_count = pixels * 4;
+    const w: i32 = @intCast(width);
+    const h: i32 = @intCast(height);
 
-    const staged = try gpa.alloc(u8, byte_count);
+    // z2d surfaces are `[]pixel.RGBA`, so both layers are staged in owned,
+    // properly aligned buffers; `initBuffer` zeroes what it wraps, so the
+    // pixels are written through the surface afterwards.
+    const staged = try gpa.alloc(z2d.pixel.RGBA, pixels);
     defer gpa.free(staged);
-    for (0..pixels) |i| {
-        staged[i * 4 + 0] = frame[i * 3 + 0];
-        staged[i * 4 + 1] = frame[i * 3 + 1];
-        staged[i * 4 + 2] = frame[i * 3 + 2];
-        staged[i * 4 + 3] = 255;
+    var dest = z2d.Surface.initBuffer(.image_surface_rgba, null, staged, w, h);
+
+    const layer = try gpa.alloc(z2d.pixel.RGBA, pixels);
+    defer gpa.free(layer);
+    const source = z2d.Surface.initBuffer(.image_surface_rgba, null, layer, w, h);
+
+    for (dest.image_surface_rgba.buf, 0..) |*dst, i| {
+        dst.* = .{
+            .r = frame[i * 3 + 0],
+            .g = frame[i * 3 + 1],
+            .b = frame[i * 3 + 2],
+            .a = 255,
+        };
+    }
+    for (source.image_surface_rgba.buf, 0..) |*dst, i| {
+        dst.* = .{
+            .r = subs_rgba[i * 4 + 0],
+            .g = subs_rgba[i * 4 + 1],
+            .b = subs_rgba[i * 4 + 2],
+            .a = subs_rgba[i * 4 + 3],
+        };
     }
 
-    const dest = pixman.pixman_image_create_bits(
-        pixman.PIXMAN_a8b8g8r8,
-        @intCast(width),
-        @intCast(height),
-        @ptrCast(@alignCast(staged.ptr)),
-        @intCast(stride),
-    ) orelse return error.OutOfMemory;
-    defer _ = pixman.pixman_image_unref(dest);
+    dest.composite(&source, .src_over, 0, 0, .{});
 
-    const source = pixman.pixman_image_create_bits(
-        pixman.PIXMAN_a8b8g8r8,
-        @intCast(width),
-        @intCast(height),
-        @ptrCast(@alignCast(@constCast(subs_rgba.ptr))),
-        @intCast(stride),
-    ) orelse return error.OutOfMemory;
-    defer _ = pixman.pixman_image_unref(source);
-
-    pixman.pixman_image_composite32(
-        pixman.PIXMAN_OP_OVER,
-        source,
-        null,
-        dest,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        @intCast(width),
-        @intCast(height),
-    );
-
-    for (0..pixels) |i| {
-        out[i * 3 + 0] = staged[i * 4 + 0];
-        out[i * 3 + 1] = staged[i * 4 + 1];
-        out[i * 3 + 2] = staged[i * 4 + 2];
+    for (dest.image_surface_rgba.buf, 0..) |pixel, i| {
+        out[i * 3 + 0] = pixel.r;
+        out[i * 3 + 1] = pixel.g;
+        out[i * 3 + 2] = pixel.b;
     }
-}
-
-fn writePng(gpa: Allocator, io: Io, path: []const u8, width: u32, height: u32, pixels: []const u8) !void {
-    var file = try Io.Dir.cwd().createFile(io, path, .{});
-    defer file.close(io);
-    var buffer: [64 * 1024]u8 = undefined;
-    var writer = file.writer(io, &buffer);
-    try media.png.write(gpa, &writer.interface, width, height, 3, pixels);
-    try writer.interface.flush();
 }
 
 /// ffms2's error message when it produced one, otherwise the Zig error name.
@@ -1277,8 +1235,8 @@ test "compositeSubtitles blends with the subtitle alpha" {
             const source: u32 = subs[i * 4 + channel];
             const target: u32 = frame[i * 3 + channel];
             // Premultiplied "over" onto an opaque backdrop:
-            // out = src + dst * (1 - alpha). pixman rounds, the reference
-            // truncates, so allow one step.
+            // out = src + dst * (1 - alpha). z2d truncates the products, the
+            // reference rounds, so allow one step.
             const expected: u32 = source + target * (255 - alpha) / 255;
             try testing.expect(@abs(@as(i32, out[i * 3 + channel]) - @as(i32, @intCast(expected))) <= 1);
         }

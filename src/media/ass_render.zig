@@ -9,14 +9,16 @@
 //! The compositing `renderer.py` did per pixel with numpy
 //! (`out = colour * src_alpha + dst * dst_alpha * (1 - src_alpha)`, i.e. the
 //! premultiplied "over" operator, starting from a fully transparent
-//! destination) is `pixman_image_composite32` with `PIXMAN_OP_OVER`: the
-//! layer's colour is a solid fill, its mask an `a8` image. The horizontal
-//! Lanczos resize is `sws_scale` with `SWS_LANCZOS`, the filter PIL used.
+//! destination) is one `z2d.compositor.SurfaceCompositor.run` batch per layer:
+//! the layer's colour (a `z2d.pixel.RGBA` pixel source) composited `.dst_in`
+//! with the layer's coverage as a `z2d` a8 mask surface, then `.src_over` onto
+//! the RGBA canvas. The horizontal Lanczos resize keeps `sws_scale` with
+//! `SWS_LANCZOS`, the filter PIL used (no Zig package resizes images).
 
 const std = @import("std");
 const c = @import("c_ass");
-const pixman = @import("c_pixman");
 const swscale = @import("c_swscale");
+const z2d = @import("z2d");
 const Allocator = std.mem.Allocator;
 
 pub const Error = error{
@@ -35,7 +37,7 @@ pub const Error = error{
     /// `sws_scale` refused to resize the subtitle layer.
     ResizeFailed,
     OutOfMemory,
-    /// A dimension does not fit pixman's `int` geometry.
+    /// A dimension does not fit z2d's `i32` geometry.
     ResolutionTooLarge,
 };
 
@@ -212,14 +214,13 @@ pub const AssRenderer = struct {
             self.frame_height = height;
         }
 
-        @memset(out_rgba[0..total], 0);
-
-        var canvas = try Canvas.init(self.allocator, out_rgba[0..total], width, height);
+        var canvas = try Canvas.init(self.allocator, width, height);
         defer canvas.deinit();
 
         const layers = try self.renderRaw(time_ms, self.allocator);
         defer self.allocator.free(layers);
-        for (layers) |layer| try canvas.blend(layer, width, height);
+        for (layers) |layer| try canvas.blend(layer);
+        @memcpy(out_rgba[0..total], std.mem.sliceAsBytes(canvas.pixels()));
 
         // `int(width * aspect_ratio)`, kept only when it stays inside the
         // frame and actually changes the width.
@@ -232,36 +233,43 @@ pub const AssRenderer = struct {
     }
 };
 
-/// The RGBA canvas as a pixman image: the destination every `ASS_Image` layer
-/// is blended onto with `PIXMAN_OP_OVER`.
+/// The RGBA canvas every `ASS_Image` layer is composited onto: a
+/// `z2d.Surface` of `image_surface_rgba` pixels (`z2d.pixel.RGBA`, i.e. the
+/// `R,G,B,A` byte layout the renderer's output contract promises).
 ///
-/// The buffer is `width * height` RGBA pixels, which pixman calls
-/// `PIXMAN_a8b8g8r8` on a little-endian host (pixman names the channels
-/// most-significant byte first).
+/// The surface owns its buffer (`z2d.Surface.init`), because z2d addresses
+/// pixels as `[]pixel.RGBA` (4-byte aligned) while `render` writes into the
+/// caller's byte slice; [`pixels`] is copied out when the layers are done.
 const Canvas = struct {
-    image: *pixman.pixman_image_t,
+    surface: z2d.Surface,
     gpa: Allocator,
-    /// Scratch a8 mask of the layer being composited.
-    mask: std.ArrayList(u8) = .empty,
+    /// Scratch coverage of the layer being composited, tightly packed.
+    mask: std.ArrayListUnmanaged(z2d.pixel.Alpha8) = .empty,
 
-    fn init(gpa: Allocator, pixels: []u8, width: u32, height: u32) Error!Canvas {
-        const stride = std.math.mul(usize, width, 4) catch return error.ResolutionTooLarge;
-        if (stride > std.math.maxInt(c_int) or height > std.math.maxInt(c_int)) {
+    fn init(gpa: Allocator, width: u32, height: u32) Error!Canvas {
+        if (width > std.math.maxInt(i32) or height > std.math.maxInt(i32)) {
             return error.ResolutionTooLarge;
         }
-        const image = pixman.pixman_image_create_bits(
-            pixman.PIXMAN_a8b8g8r8,
+        const surface = z2d.Surface.init(
+            .image_surface_rgba,
+            gpa,
             @intCast(width),
             @intCast(height),
-            @ptrCast(@alignCast(pixels.ptr)),
-            @intCast(stride),
-        ) orelse return error.OutOfMemory;
-        return .{ .image = image, .gpa = gpa };
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidWidth, error.InvalidHeight => return error.ResolutionTooLarge,
+        };
+        return .{ .surface = surface, .gpa = gpa };
     }
 
     fn deinit(self: *Canvas) void {
-        _ = pixman.pixman_image_unref(self.image);
+        self.surface.deinit(self.gpa);
         self.mask.deinit(self.gpa);
+    }
+
+    /// The canvas pixels as the packed `R,G,B,A` bytes of the output contract.
+    fn pixels(self: *const Canvas) []const z2d.pixel.RGBA {
+        return self.surface.image_surface_rgba.buf;
     }
 
     /// Blends one `ASS_Image` layer, following `renderer.py`:
@@ -274,12 +282,16 @@ const Canvas = struct {
     /// ```
     ///
     /// The layer's alpha factor is folded into the mask (as `astype(uint8)`
-    /// truncates it), the colour becomes a pixman solid fill with full alpha
-    /// and `PIXMAN_OP_OVER` does the premultiplied "over" arithmetic:
+    /// truncates it); the layer's colour becomes a `z2d` pixel source, the mask
+    /// an a8 surface (`dst_in` multiplies the colour by the coverage), and
+    /// `src_over` does the premultiplied "over" arithmetic:
     /// `out = colour * mask + dst * (1 - mask)`.
-    fn blend(self: *Canvas, layer: Layer, width: u32, height: u32) Error!void {
+    fn blend(self: *Canvas, layer: Layer) Error!void {
         if (layer.w == 0 or layer.h == 0) return;
         const bitmap = layer.bitmap orelse return;
+
+        const width: u32 = @intCast(self.surface.getWidth());
+        const height: u32 = @intCast(self.surface.getHeight());
 
         // The mask rect placed on the canvas, intersected with the canvas.
         const left: i64 = @max(layer.dst_x, 0);
@@ -291,56 +303,44 @@ const Canvas = struct {
         const columns: u32 = @intCast(right - left);
         const rows: u32 = @intCast(bottom - top);
 
-        // pixman wants the mask rows padded to a 32-bit boundary.
-        const stride: usize = @as(usize, columns + 3) & ~@as(usize, 3);
-        const needed = std.math.mul(usize, stride, rows) catch return error.OutOfMemory;
+        // The mask surface is tightly packed; the layer's bitmap keeps its own
+        // stride, so rows are read through it.
+        const needed = std.math.mul(usize, columns, rows) catch return error.OutOfMemory;
         try self.mask.resize(self.gpa, needed);
+
+        var mask_surface = z2d.Surface.initBuffer(
+            .image_surface_alpha8,
+            null,
+            self.mask.items,
+            @intCast(columns),
+            @intCast(rows),
+        );
 
         const alpha_factor = 1.0 - @as(f64, @floatFromInt(layer.alpha)) / 255.0;
         for (0..rows) |row| {
             const src_row: usize = @intCast(top + @as(i64, @intCast(row)) - layer.dst_y);
             const src_offset = src_row * layer.stride + @as(usize, @intCast(left - layer.dst_x));
             const src = bitmap[src_offset..][0..columns];
-            const dst = self.mask.items[row * stride ..][0..columns];
-            for (src, dst) |mask, *out| {
+            const dst = mask_surface.image_surface_alpha8.buf[row * columns ..][0..columns];
+            for (src, dst) |coverage, *out| {
                 // numpy's `astype(np.uint8)`: truncate toward zero.
-                const value = @as(f64, @floatFromInt(mask)) * alpha_factor;
-                out.* = if (value > 0) @intFromFloat(@min(value, 255.0)) else 0;
+                const value = @as(f64, @floatFromInt(coverage)) * alpha_factor;
+                out.* = .{ .a = if (value > 0) @intFromFloat(@min(value, 255.0)) else 0 };
             }
         }
 
-        const mask_image = pixman.pixman_image_create_bits(
-            pixman.PIXMAN_a8,
-            @intCast(columns),
-            @intCast(rows),
-            @ptrCast(@alignCast(self.mask.items.ptr)),
-            @intCast(stride),
-        ) orelse return error.OutOfMemory;
-        defer _ = pixman.pixman_image_unref(mask_image);
-
-        const color = pixman.pixman_color_t{
-            .red = @as(u16, layer.red) * 0x101,
-            .green = @as(u16, layer.green) * 0x101,
-            .blue = @as(u16, layer.blue) * 0x101,
-            .alpha = 0xffff,
+        const color: z2d.pixel.RGBA = .{
+            .r = layer.red,
+            .g = layer.green,
+            .b = layer.blue,
+            .a = 255,
         };
-        const source = pixman.pixman_image_create_solid_fill(&color) orelse return error.OutOfMemory;
-        defer _ = pixman.pixman_image_unref(source);
-
-        pixman.pixman_image_composite32(
-            pixman.PIXMAN_OP_OVER,
-            source,
-            mask_image,
-            self.image,
-            0,
-            0,
-            0,
-            0,
-            @intCast(left),
-            @intCast(top),
-            @intCast(columns),
-            @intCast(rows),
-        );
+        z2d.compositor.SurfaceCompositor.run(&self.surface, @intCast(left), @intCast(top), 2, .{
+            // colour IN mask: the layer's premultiplied colour for this rect.
+            .{ .operator = .dst_in, .dst = .{ .pixel = .{ .rgba = color } }, .src = .{ .surface = &mask_surface } },
+            // ... composited over the canvas.
+            .{ .operator = .src_over },
+        }, .{});
     }
 
     /// `PIL.Image.resize((scaled_width, height), LANCZOS)` on the horizontal

@@ -34,14 +34,19 @@ pub const column_bytes: usize = band_resolution * 3;
 pub fn frameIdxFromPts(timecodes: []const i64, pts: f64) i64 {
     if (timecodes.len == 0) return -1;
     // `np.searchsorted(..., "right")`: first index whose value is > pts.
-    var lo: usize = 0;
-    var hi: usize = timecodes.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (@as(f64, @floatFromInt(timecodes[mid])) <= pts) lo = mid + 1 else hi = mid;
-    }
-    const index: i64 = @as(i64, @intCast(lo)) - 1;
+    const found = std.sort.upperBound(i64, timecodes, pts, compareToFloat);
+    const index: i64 = @as(i64, @intCast(found)) - 1;
     return @max(index, 0);
+}
+
+/// Order of a frame PTS against a float probe (`np.searchsorted` on an integer
+/// array with a float value).
+///
+/// A NaN probe compares below every timecode, which makes
+/// `std.sort.upperBound` return 0 — `std.math.order` would trap on NaN.
+fn compareToFloat(pts: f64, timecode: i64) std.math.Order {
+    if (std.math.isNan(pts)) return .lt;
+    return std.math.order(pts, @as(f64, @floatFromInt(timecode)));
 }
 
 /// `current_stream.frame_idx_from_pts(np.linspace(min_pts, max_pts, width))`:

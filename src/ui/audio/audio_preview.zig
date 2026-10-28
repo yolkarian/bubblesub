@@ -96,7 +96,7 @@ pub const SpectrumCache = struct {
             return;
         }
         entry.value_ptr.* = column;
-        const index = lowerBound(self.keys.items, block_idx);
+        const index = std.sort.lowerBound(i64, self.keys.items, block_idx, compareI64);
         self.keys.insert(self.gpa, index, block_idx) catch |err| {
             _ = self.blocks.remove(block_idx);
             return err;
@@ -114,7 +114,7 @@ pub const SpectrumCache = struct {
             return true;
         }
         if (self.keys.items.len == 0) return false;
-        var index = lowerBound(self.keys.items, block_idx);
+        var index = std.sort.lowerBound(i64, self.keys.items, block_idx, compareI64);
         if (index == self.keys.items.len) index -= 1;
         const key = self.keys.items[index];
         if (self.blocks.get(key)) |column| {
@@ -140,15 +140,9 @@ pub const SpectrumCache = struct {
     }
 };
 
-/// First index whose value is `>= value` (`bisect.bisect_left`).
-pub fn lowerBound(items: []const i64, value: i64) usize {
-    var lo: usize = 0;
-    var hi: usize = items.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (items[mid] < value) lo = mid + 1 else hi = mid;
-    }
-    return lo;
+/// `std.math.order` for the concrete `i64` key type `std.sort` needs.
+fn compareI64(context: i64, item: i64) std.math.Order {
+    return std.math.order(context, item);
 }
 
 // ---------------------------------------------------------------------------
@@ -174,7 +168,7 @@ pub const SpectrumWorker = struct {
     cache: *SpectrumCache,
     notifier: *Notifier,
 
-    /// FFTW plan for the spectrogram columns, planned on first use (the
+    /// FFT transform for the spectrogram columns, allocated on first use (the
     /// `pyfftw.FFTW` object the Python worker built in its constructor).
     workspace: ?spectrogram.Workspace = null,
     /// Native-format sample buffer for one FFT window.
@@ -205,7 +199,7 @@ pub const SpectrumWorker = struct {
         self.* = undefined;
     }
 
-    /// Frees the scratch sample buffers and the FFT plan without touching the
+    /// Frees the scratch sample buffers and the FFT transform without touching the
     /// queue (tests that never started the thread still have to release
     /// them).
     pub fn freeBuffers(self: *SpectrumWorker) void {
@@ -300,13 +294,12 @@ pub const SpectrumWorker = struct {
         );
     }
 
-    /// The FFTW plan, created with `FFTW_MEASURE` the first time a column is
-    /// requested (the Python worker planned in its constructor; planning is
-    /// slow and its result only depends on the window length, so once is
-    /// enough either way).
+    /// The FFT transform, allocated the first time a column is requested (the
+    /// Python worker's `pyfftw.FFTW` object was built in its constructor; it
+    /// only depends on the window length, so once is enough either way).
     fn ensureWorkspace(self: *SpectrumWorker) !*spectrogram.Workspace {
         if (self.workspace == null) {
-            self.workspace = try spectrogram.Workspace.init();
+            self.workspace = try spectrogram.Workspace.init(self.gpa);
         }
         return &self.workspace.?;
     }

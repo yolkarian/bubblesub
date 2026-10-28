@@ -43,6 +43,10 @@ pub const ColumnError = Error;
 /// `np.log10(x)` semantics for `x <= 0`: numpy returns `-inf` for zero and
 /// NaN for negatives; the code multiplies and clips afterwards, so both end up
 /// at the bottom of the colormap.
+///
+/// Kept as a scalar helper rather than `num.ops.log10`: that is the same
+/// numpy mapping, but it works on a whole `num.Array` and this loop needs one
+/// value per bin, interleaved with the gain multiply and the clip.
 fn log10(value: f64) f64 {
     if (value <= 0) return -std.math.inf(f64);
     return std.math.log10(value);
@@ -171,19 +175,19 @@ pub fn toMono(
     }
 }
 
-/// The reusable FFT plan of one spectrogram worker — FFTW's own input and
-/// output arrays, kept alive across columns exactly like the Python worker's
-/// `self._input`/`self._output`/`self._fftw`.
+/// The reusable transform of one spectrogram worker — its input and spectrum
+/// arrays, kept alive across columns exactly like the Python worker's
+/// `self._input`/`self._output`.
 pub const Workspace = struct {
-    plan: fft.R2C,
+    transform: fft.Transform,
 
-    /// Plans the `window_size`-sample real-to-complex transform once.
-    pub fn init() fft.Error!Workspace {
-        return .{ .plan = try fft.R2C.init(window_size) };
+    /// Allocates the `window_size`-sample input samples once.
+    pub fn init(gpa: Allocator) fft.Error!Workspace {
+        return .{ .transform = try fft.Transform.init(gpa, window_size) };
     }
 
     pub fn deinit(self: *Workspace) void {
-        self.plan.deinit();
+        self.transform.deinit();
     }
 };
 
@@ -221,18 +225,18 @@ pub fn columnWithStaleTail(
     zero_pad: bool,
 ) Error![column_height]u8 {
     const count = @min(mono.len, window_size);
-    const input = workspace.plan.inputSamples();
+    const input = workspace.transform.inputSamples();
     if (zero_pad) @memset(input[count..], 0);
     for (input[0..count], mono[0..count]) |*dst, sample| dst.* = sample;
 
-    workspace.plan.execute();
+    try workspace.transform.execute();
 
     const scale = scaleFactor();
     const gain = volumeScale(volume_percent);
 
     var out: [column_height]u8 = undefined;
     for (0..column_height) |i| {
-        const magnitude = workspace.plan.bins()[i].magnitude();
+        const magnitude = fft.magnitude(workspace.transform.bins()[i]);
         var value = log10(magnitude * scale + 1.0) * gain;
         if (!(value > 0)) value = 0; // also maps NaN/-inf to 0
         const clipped = @min(value, 255.0);
@@ -301,6 +305,11 @@ pub fn rgb(red: u8, green: u8, blue: u8) Rgb {
     return .{ .red = red, .green = green, .blue = blue };
 }
 
+/// `std.math.order` for the concrete `i64` key type `std.sort` needs.
+fn compareI64(context: i64, item: i64) std.math.Order {
+    return std.math.order(context, item);
+}
+
 /// The `_draw_spectrogram` column lookup: pick `block_idx`'s column from the
 /// cache, or the cached column with the nearest *lower or equal* block index
 /// (`bisect_left`, clamped to the last cached block) when the exact block has
@@ -319,13 +328,8 @@ pub fn lookupColumn(
 
     // `bisect.bisect_left(cached_blocks, block_idx)`; when that runs off the
     // end Python backs off by one.
-    var lo: usize = 0;
-    var hi: usize = cached_blocks.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (cached_blocks[mid] < block_idx) lo = mid + 1 else hi = mid;
-    }
-    const index = if (lo == cached_blocks.len) cached_blocks.len - 1 else lo;
+    const found = std.sort.lowerBound(i64, cached_blocks, block_idx, compareI64);
+    const index = if (found == cached_blocks.len) cached_blocks.len - 1 else found;
     return get(ctx, cached_blocks[index]);
 }
 
@@ -404,7 +408,7 @@ test "toMono averages channels and normalizes like python" {
 }
 
 test "column of silence is all zero" {
-    var workspace = try Workspace.init();
+    var workspace = try Workspace.init(testing.allocator);
     defer workspace.deinit();
     var mono: [100]f32 = @splat(0);
     const col = try column(&workspace, &mono, 100);
@@ -412,7 +416,7 @@ test "column of silence is all zero" {
 }
 
 test "column of a pure sine peaks at the expected bin" {
-    var workspace = try Workspace.init();
+    var workspace = try Workspace.init(testing.allocator);
     defer workspace.deinit();
 
     const sample_rate: f64 = 44100;
@@ -443,7 +447,7 @@ test "column of a pure sine peaks at the expected bin" {
 }
 
 test "column clips at 255" {
-    var workspace = try Workspace.init();
+    var workspace = try Workspace.init(testing.allocator);
     defer workspace.deinit();
     var mono: [window_size]f32 = undefined;
     for (&mono, 0..) |*slot, i| {
@@ -459,7 +463,7 @@ test "column clips at 255" {
 }
 
 test "stale tail influences a short block" {
-    var workspace = try Workspace.init();
+    var workspace = try Workspace.init(testing.allocator);
     defer workspace.deinit();
     var loud: [window_size]f32 = undefined;
     for (&loud, 0..) |*slot, i| {

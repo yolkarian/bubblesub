@@ -157,7 +157,7 @@ own `test-<module>` build step:
 | `fmt` | ASS file model and reader/writer, WAV writer | `ass_parser`, `fmt/wav.py` |
 | `ass_tags` | ASS override-tag parser/composer | `ass_tag_parser`, `ass_util.py` |
 | `cfg` | `options.yaml`, `hotkeys.conf`, `menu.conf`, the YAML reader | `cfg/`, `data.py` |
-| `media` | ffms2 decoding, FFT/spectrogram, video band, libass rendering, PNG | `ffms2`, `numpy`/`pyfftw`, `ass_renderer`, `PIL` usage |
+| `media` | ffms2 decoding, FFT/spectrogram (`num`), video band, libass rendering (`z2d`), PNG (`zigimg`) | `ffms2`, `numpy`/`pyfftw`, `ass_renderer`, `PIL` usage |
 | `spell` | enchant-2 spell checker | `spell_check/` |
 | `api` | program state: subtitles, undo, playback, GUI hooks, caches | `api/` |
 | `cmd` | every built-in command | `cmd/` |

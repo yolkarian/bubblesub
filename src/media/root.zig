@@ -3,17 +3,18 @@
 //!
 //! Mirrors the parts of the Python program that used `ffms2`,
 //! `numpy`/`pyfftw` (spectrogram), `ass_renderer` (libass), `PIL` (PNG
-//! screenshots and the Lanczos resize) and, here, the system C libraries the
-//! numeric work of those Python packages delegated to:
+//! screenshots and the Lanczos resize), with the numeric work of those Python
+//! packages done by Zig packages (`num`, `z2d`, `zigimg`) except where only a
+//! C library does the job:
 //!
 //! | Zig | Python |
 //! |---|---|
 //! | `ffms` | `ffms2` usage in `api/audio_stream.py`, `api/video_stream.py` |
-//! | `fft` | `numpy.fft` / `pyfftw` (both FFTW in `libfftw3f`) |
+//! | `fft` | `numpy.fft` / `pyfftw` (`num.fft` here) |
 //! | `spectrogram` | `ui/audio/audio_preview.py` (`SpectrumWorker`) |
 //! | `video_band` | `ui/audio/video_preview.py` (`VideoBandWorker`) |
-//! | `ass_render` | `ref/ass_renderer` (libass, pixman, libswscale) |
-//! | `png` | `PIL.Image.save` for screenshots (libpng) |
+//! | `ass_render` | `ref/ass_renderer` (libass, `z2d`, libswscale) |
+//! | `png` | `PIL.Image.save` for screenshots (`zigimg`) |
 
 const std = @import("std");
 
