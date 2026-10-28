@@ -16,56 +16,60 @@ const plugin = @import("plugin");
 const ui = @import("ui");
 const gtk = ui.gtk;
 const c = gtk.c;
+const clap = @import("clap");
 
 /// Parsed CLI arguments (`parse_args`).
 pub const Args = api.CliArgs;
 
-pub const ArgsError = error{ InvalidArguments, Help };
+/// The parameters of `__main__.py`'s `argparse.ArgumentParser`: an optional
+/// `file` and three switches. zig-clap parses them and renders `--help`.
+/// `file` is declared repeatable so that a second file can be refused the
+/// way argparse's `nargs="?"` does (zig-clap keeps the last one otherwise).
+const cli_params = clap.parseParamsComptime(
+    \\-h, --help     Show this help message and exit.
+    \\--no-config    Do not read or write the configuration files.
+    \\--no-video     Do not load the video streams of the opened file.
+    \\--wipe-cache   Remove cached media indexes before starting.
+    \\<file>...      Subtitle file to open (one at most).
+    \\
+);
+const cli_parsers = .{ .file = clap.parsers.string };
 
-/// `argparse.ArgumentParser` with `file` (nargs="?"), `--no-config`,
-/// `--no-video` and `--wipe-cache`. Unknown options are rejected like
-/// argparse does.
-pub fn parseArgs(gpa: Allocator, argv: []const []const u8) ArgsError!Args {
-    var result: Args = .{};
-    var positional_seen = false;
-    for (argv) |arg| {
-        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) return error.Help;
-        if (std.mem.eql(u8, arg, "--no-config")) {
-            result.no_config = true;
-        } else if (std.mem.eql(u8, arg, "--no-video")) {
-            result.no_video = true;
-        } else if (std.mem.eql(u8, arg, "--wipe-cache")) {
-            result.wipe_cache = true;
-        } else if (arg.len > 1 and arg[0] == '-') {
-            return error.InvalidArguments;
-        } else {
-            if (positional_seen) return error.InvalidArguments;
-            result.file = gpa.dupe(u8, arg) catch return error.InvalidArguments;
-            positional_seen = true;
-        }
+/// Parses the arguments that follow the program name with zig-clap. Returns
+/// null for `--help`; the file name is owned by `gpa` (see [`freeArgs`]).
+pub fn parseArgs(gpa: Allocator, argv: []const []const u8, diag: ?*clap.Diagnostic) !?Args {
+    var iter: clap.args.SliceIterator = .{ .args = argv };
+    var result = try clap.parseEx(clap.Help, &cli_params, cli_parsers, &iter, .{
+        .allocator = gpa,
+        .diagnostic = diag,
+    });
+    defer result.deinit();
+    if (result.args.help != 0) return null;
+    const files = result.positionals[0];
+    if (files.len > 1) {
+        // Reported by zig-clap's diagnostic as "Invalid argument '<file>'".
+        if (diag) |d| d.* = .{ .arg = files[1] };
+        return error.InvalidArgument;
     }
-    return result;
+    return .{
+        .file = if (files.len == 1) try gpa.dupe(u8, files[0]) else null,
+        .no_config = result.args.@"no-config" != 0,
+        .no_video = result.args.@"no-video" != 0,
+        .wipe_cache = result.args.@"wipe-cache" != 0,
+    };
+}
+
+/// `usage: bubblesub [-h] ...`, the first line of argparse's help and errors.
+fn writeUsage(w: *std.Io.Writer) std.Io.Writer.Error!void {
+    try w.writeAll("usage: bubblesub ");
+    try clap.usage(w, clap.Help, &cli_params);
+    try w.writeByte('\n');
 }
 
 pub fn freeArgs(gpa: Allocator, args: *Args) void {
     if (args.file) |file| gpa.free(file);
     args.file = null;
 }
-
-/// `argparse`'s help output for this program.
-pub const usage_text =
-    \\usage: bubblesub [-h] [--no-config] [--no-video] [--wipe-cache] [file]
-    \\
-    \\positional arguments:
-    \\  file           subtitle file to open
-    \\
-    \\options:
-    \\  -h, --help     show this help message and exit
-    \\  --no-config    do not read or write the configuration files
-    \\  --no-video     do not load the video streams of the opened file
-    \\  --wipe-cache   remove cached media indexes before starting
-    \\
-;
 
 /// State shared by the GTK callbacks; lives for the whole run.
 const Startup = struct {
@@ -126,15 +130,26 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
 
     const argv = try init.minimal.args.toSlice(arena);
-    var args = parseArgs(arena, if (argv.len > 1) argv[1..] else &.{}) catch |err| switch (err) {
-        error.Help => {
-            try std.Io.File.stdout().writeStreamingAll(io, usage_text);
-            return;
-        },
-        error.InvalidArguments => {
-            try std.Io.File.stderr().writeStreamingAll(io, "bubblesub: error: unrecognized arguments\n");
-            std.process.exit(2);
-        },
+    var diag: clap.Diagnostic = .{};
+    const parsed = parseArgs(arena, if (argv.len > 1) argv[1..] else &.{}, &diag) catch |err| {
+        // Streaming writers: the positional ones of `clap.*ToFile` start at
+        // offset 0 and overwrite each other when the output is a file.
+        var buffer: [1024]u8 = undefined;
+        var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
+        diag.report(&stderr.interface, err) catch {};
+        writeUsage(&stderr.interface) catch {};
+        stderr.interface.flush() catch {};
+        // argparse's exit status for usage errors.
+        std.process.exit(2);
+    };
+    var args = parsed orelse {
+        var buffer: [1024]u8 = undefined;
+        var stdout = std.Io.File.stdout().writerStreaming(io, &buffer);
+        try writeUsage(&stdout.interface);
+        try stdout.interface.writeByte('\n');
+        try clap.help(&stdout.interface, clap.Help, &cli_params, .{});
+        try stdout.interface.flush();
+        return;
     };
     defer freeArgs(arena, &args);
 
@@ -386,18 +401,20 @@ const testing = std.testing;
 
 test "argument parsing" {
     const gpa = testing.allocator;
-    var args = try parseArgs(gpa, &.{});
+    var args = (try parseArgs(gpa, &.{}, null)).?;
     defer freeArgs(gpa, &args);
     try testing.expectEqual(@as(?[]const u8, null), args.file);
     try testing.expect(!args.no_config);
 
-    var args2 = try parseArgs(gpa, &.{ "subs.ass", "--no-config", "--no-video", "--wipe-cache" });
+    var args2 = (try parseArgs(gpa, &.{ "subs.ass", "--no-config", "--no-video", "--wipe-cache" }, null)).?;
     defer freeArgs(gpa, &args2);
     try testing.expectEqualStrings("subs.ass", args2.file.?);
     try testing.expect(args2.no_config);
     try testing.expect(args2.no_video);
     try testing.expect(args2.wipe_cache);
 
-    try testing.expectError(error.InvalidArguments, parseArgs(gpa, &.{"--bogus"}));
-    try testing.expectError(error.Help, parseArgs(gpa, &.{"--help"}));
+    // `nargs="?"`: one file at most; unknown options are rejected.
+    try testing.expectError(error.InvalidArgument, parseArgs(gpa, &.{"--bogus"}, null));
+    try testing.expectError(error.InvalidArgument, parseArgs(gpa, &.{ "a.ass", "b.ass" }, null));
+    try testing.expectEqual(@as(?Args, null), try parseArgs(gpa, &.{"--help"}, null));
 }
