@@ -22,7 +22,6 @@ const c_libs = [_]CLib{
     .{ .name = "c_png", .header = "src/c/png.h", .libs = &.{"libpng"} },
     .{ .name = "c_swscale", .header = "src/c/swscale.h", .libs = &.{ "libswscale", "libavutil" } },
     .{ .name = "c_pixman", .header = "src/c/pixman.h", .libs = &.{"pixman-1"} },
-    .{ .name = "c_msgpack", .header = "src/c/msgpack.h", .libs = &.{"msgpack-c"} },
 };
 
 /// Zig packages from `build.zig.zon`, registered under the module name the
@@ -64,7 +63,7 @@ const mods = [_]Mod{
     .{ .name = "api", .root = "src/api/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "c_pixman", "z2d", "zigimg" } },
     .{ .name = "cmd", .root = "src/cmd/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api" } },
     .{ .name = "plugin", .root = "src/plugin/root.zig", .deps = &.{ "util", "fmt", "cfg", "api", "cmd" }, .test_step = false },
-    .{ .name = "ui", .root = "src/ui/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "cmd", "plugin", "c_gtk", "c_mpv", "c_msgpack", "msgpack" } },
+    .{ .name = "ui", .root = "src/ui/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "cmd", "plugin", "c_gtk", "c_mpv", "msgpack" } },
 };
 
 pub fn build(b: *std.Build) void {

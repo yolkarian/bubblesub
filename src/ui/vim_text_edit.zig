@@ -8,8 +8,8 @@
 //!
 //! The port keeps the same architecture:
 //!
-//! * [`VimSession`] is the msgpack-RPC client: requests are packed and
-//!   responses decoded with msgpack-c,
+//! * [`VimSession`] is the msgpack-RPC client: requests are encoded and
+//!   responses decoded with zig-msgpack,
 //! * [`VimTextEdit`] is the widget: a `GtkTextView` plus the synchronisation
 //!   logic of `VimTextEdit._sync_ui`,
 //! * the pure position helpers (`byte_pos_to_string_pos`,

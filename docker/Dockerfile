@@ -18,7 +18,7 @@ ENV SYSTEM_PACKAGES="\
 ENV BUBBLESUB_PACKAGES="\
     libgtk-4-dev libmpv-dev libffms2-dev libenchant-2-dev libass-dev \
     libepoxy-dev librsvg2-common libyaml-dev libpcre2-dev libfftw3-dev \
-    libpng-dev libsndfile1-dev libswscale-dev libpixman-1-dev libmsgpack-c-dev \
+    libpng-dev libsndfile1-dev libswscale-dev libpixman-1-dev \
     hunspell-en-us fonts-dejavu-core fonts-noto-cjk"
 ENV TEST_PACKAGES="\
     xvfb xauth xdotool x11-utils imagemagick ffmpeg \
