@@ -8,6 +8,26 @@
             .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
             .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
         },
+        .zigimg = .{
+            .url = "git+https://github.com/zigimg/zigimg.git#f5fe07487dc17ab40e5daa38211e5782a23f4776",
+            .hash = "zigimg-0.1.0-8_eo2r1LGACI-MYWvYRGp6ZRgQFnecakzOrMZkkwbT42",
+        },
+        .z2d = .{
+            .url = "git+https://github.com/vancluever/z2d.git#8787d71bac42d9aab00428ccb37a4fd453418761",
+            .hash = "z2d-0.13.2-j5P_HkkVFAAtOSQPRTS7wbZLbYs7oETRn7nUKSUwDjM_",
+        },
+        .num = .{
+            .url = "git+https://github.com/muhammad-fiaz/num.zig.git#9c3576304d09e8c38b2bb9fae4965984c25f84b8",
+            .hash = "num-0.0.4-dy0ZdsqoCADsKFjNx7sLxl2zbQ3FD0EnppQYc_AJDEBU",
+        },
+        .zig_msgpack = .{
+            .url = "git+https://github.com/zigcc/zig-msgpack.git#39c933f51dd9ee53fff119da877719f98aa174c2",
+            .hash = "zig_msgpack-0.0.19-evvueNR-BQBqKazGShn1eDXelQwAQz60su5SfPNB9lQk",
+        },
+        .clap = .{
+            .url = "git+https://github.com/Hejsil/zig-clap.git#8d97efa1ee1e575443c7888d5c38e1c3fc145cf5",
+            .hash = "clap-0.12.0-oBajB7foAQDqlSwaSG5g0yq7xGbQARUsBk5T64gAOqP5",
+        },
     },
     .paths = .{
         "build.zig",

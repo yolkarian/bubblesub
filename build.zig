@@ -25,6 +25,22 @@ const c_libs = [_]CLib{
     .{ .name = "c_msgpack", .header = "src/c/msgpack.h", .libs = &.{"msgpack-c"} },
 };
 
+/// Zig packages from `build.zig.zon`, registered under the module name the
+/// sources import.
+const ZigPackage = struct {
+    name: []const u8,
+    dependency: []const u8,
+    module: []const u8,
+};
+
+const zig_packages = [_]ZigPackage{
+    .{ .name = "zigimg", .dependency = "zigimg", .module = "zigimg" },
+    .{ .name = "z2d", .dependency = "z2d", .module = "z2d" },
+    .{ .name = "num", .dependency = "num", .module = "num" },
+    .{ .name = "msgpack", .dependency = "zig_msgpack", .module = "msgpack" },
+    .{ .name = "clap", .dependency = "clap", .module = "clap" },
+};
+
 /// Zig modules mirror the packages of the original Python program. Each one
 /// is a separate compilation root with explicit dependencies (listed in
 /// dependency order) and its own `test-<name>` step.
@@ -43,12 +59,12 @@ const mods = [_]Mod{
     .{ .name = "ass_tags", .root = "src/ass_tags/root.zig", .deps = &.{"util"} },
     .{ .name = "fmt", .root = "src/fmt/root.zig", .deps = &.{ "util", "c_sndfile" } },
     .{ .name = "cfg", .root = "src/cfg/root.zig", .deps = &.{ "util", "c_yaml" } },
-    .{ .name = "media", .root = "src/media/root.zig", .deps = &.{ "util", "fmt", "c_ffms", "c_ass", "c_fftw", "c_png", "c_swscale", "c_pixman" } },
+    .{ .name = "media", .root = "src/media/root.zig", .deps = &.{ "util", "fmt", "c_ffms", "c_ass", "c_fftw", "c_png", "c_swscale", "c_pixman", "zigimg", "z2d", "num" } },
     .{ .name = "spell", .root = "src/spell/root.zig", .deps = &.{ "util", "ass_tags", "c_enchant" } },
-    .{ .name = "api", .root = "src/api/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "c_pixman" } },
+    .{ .name = "api", .root = "src/api/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "c_pixman", "z2d", "zigimg" } },
     .{ .name = "cmd", .root = "src/cmd/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api" } },
     .{ .name = "plugin", .root = "src/plugin/root.zig", .deps = &.{ "util", "fmt", "cfg", "api", "cmd" }, .test_step = false },
-    .{ .name = "ui", .root = "src/ui/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "cmd", "plugin", "c_gtk", "c_mpv", "c_msgpack" } },
+    .{ .name = "ui", .root = "src/ui/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "cmd", "plugin", "c_gtk", "c_mpv", "c_msgpack", "msgpack" } },
 };
 
 pub fn build(b: *std.Build) void {
@@ -70,6 +86,10 @@ pub fn build(b: *std.Build) void {
             .link_system_libs = sys.items,
         });
         registry.put(b.allocator, lib.name, t.mod) catch @panic("OOM");
+    }
+    for (zig_packages) |pkg| {
+        const dep = b.dependency(pkg.dependency, .{ .target = target, .optimize = optimize });
+        registry.put(b.allocator, pkg.name, dep.module(pkg.module)) catch @panic("OOM");
     }
 
     const test_all = b.step("test", "Run all unit tests");
@@ -176,8 +196,19 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     for (mods) |spec| exe_mod.addImport(spec.name, registry.get(spec.name).?);
+    exe_mod.addImport("clap", registry.get("clap").?);
     const exe = b.addExecutable(.{ .name = "bubblesub", .root_module = exe_mod });
     b.installArtifact(exe);
+
+    // `src/main.zig`'s own tests (command-line parsing).
+    const main_tests = b.addTest(.{
+        .name = "test-main",
+        .root_module = exe_mod,
+        .filters = if (test_filter) |f| b.dupeStrings(&.{f}) else &.{},
+    });
+    const run_main_tests = b.addRunArtifact(main_tests);
+    b.step("test-main", "Run the tests of the program entry point").dependOn(&run_main_tests.step);
+    test_all.dependOn(&run_main_tests.step);
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
