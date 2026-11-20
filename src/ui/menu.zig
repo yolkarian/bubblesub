@@ -225,7 +225,10 @@ const ActionData = struct {
     }
 };
 
-fn onActivate(_: ?*c.GObject, data: ?*anyopaque) callconv(.c) void {
+/// `GSimpleAction::activate` is emitted as `(action, GVariant *parameter,
+/// user_data)`; the parameter is always NULL for the parameterless actions of
+/// these menus, but the slot is still part of the signature.
+fn onActivate(_: ?*c.GObject, _: ?*c.GVariant, data: ?*anyopaque) callconv(.c) void {
     const action: *ActionData = @ptrCast(@alignCast(data.?));
     const api_ = action.api_();
     switch (action.kind) {
@@ -510,7 +513,11 @@ pub const MenuBar = struct {
         }
 
         c.gtk_popover_menu_bar_set_menu_model(@ptrCast(self.widget), @ptrCast(@alignCast(model)));
-        c.g_object_unref(@ptrCast(model));
+        // The bar holds its own reference; ours is kept so `destroy` can drop
+        // the model even after the bar is gone (unparenting frees the bar
+        // before the model is released).
+        if (self.model) |previous| c.g_object_unref(@ptrCast(previous));
+        self.model = model;
 
         // `clear` emptied the old list; its buffer is replaced, not reused.
         self.actions.deinit(self.gpa);
@@ -566,6 +573,14 @@ pub const MenuBar = struct {
     }
 
     pub fn destroy(self: *MenuBar) void {
+        // Unparent the bar first: GTK disposes the popovers (and their
+        // `GtkPopoverMenu` item widgets that were built lazily when a menu was
+        // first opened) while the model they were built from is still alive.
+        // Tearing the model down first leaves those items pointing at dead
+        // widgets, and the unparent in the middle of this teardown then hits
+        // `gtk_widget_get_mapped: assertion 'GTK_IS_WIDGET (widget)' failed`.
+        if (c.gtk_widget_get_parent(self.widget) != null) c.gtk_widget_unparent(self.widget);
+
         self.clear();
         if (self.group) |group| {
             if (self.window) |window| {
@@ -575,11 +590,14 @@ pub const MenuBar = struct {
             self.group = null;
         }
         self.actions.deinit(self.gpa);
-        // The model is owned by the bar (`set_menu_model` takes a reference);
-        // clearing it here releases the bar's model first so the menu items
-        // die before the widgets.
-        c.gtk_popover_menu_bar_set_menu_model(@ptrCast(self.widget), null);
-        if (c.gtk_widget_get_parent(self.widget) != null) c.gtk_widget_unparent(self.widget);
+        // Unparenting dropped the last reference to the bar, so the model must
+        // be released through our own pointer: `set_menu_model` would trip its
+        // `GTK_IS_POPOVER_MENU_BAR` assertion on the freed widget.
+        if (self.model) |model| {
+            c.g_object_run_dispose(@ptrCast(@alignCast(model)));
+            c.g_object_unref(@ptrCast(@alignCast(model)));
+            self.model = null;
+        }
         self.gpa.destroy(self);
     }
 };
