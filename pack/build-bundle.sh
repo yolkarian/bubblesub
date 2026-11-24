@@ -7,20 +7,23 @@
 #   1. build the pinned build image (Ubuntu 24.04 + Zig + the dev libraries),
 #   2. `zig build -Doptimize=ReleaseSafe` inside it,
 #   3. assemble the bundle (libraries, schemas, icons, fonts, loaders),
-#   4. verify the tarball in a bare Ubuntu 24.04 with none of the libraries
-#      installed: start-up, open a file, render, clean SIGTERM shutdown.
+#   4. verify the tarball on two Ubuntu 24.04 hosts that have none of the
+#      editor's libraries (pack/Dockerfile.test): a bare one and one with the
+#      MIME database and the Yaru icons a desktop adds. Both start the editor,
+#      render it on a light and a dark theme and shut it down with SIGTERM.
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
 
-# Bind-mount sources are resolved by the daemon, which runs on the host, while
-# build contexts are read by this CLI. Inside the agent container the checkout
-# is at /workspace/<path> and its host-side prefix is $WORKSPACE_HOST_ROOT, so
-# mounts need to_host and contexts use the path as-is.
+# Bind-mount sources are resolved by the Docker daemon, build contexts by this
+# CLI. When the daemon sees the checkout under another path (a remote or
+# guarded daemon, or a container that shares the checkout with the host),
+# DOCKER_PATH_MAP=<path here>:<path for the daemon> translates every bind-mount
+# source; unset, paths are used as they are.
 to_host() {
-    local path=$1
-    if [[ -n ${WORKSPACE_HOST_ROOT:-} && $path == /workspace/* ]]; then
-        printf '%s\n' "$WORKSPACE_HOST_ROOT/${path#/workspace/}"
+    local path=$1 map=${DOCKER_PATH_MAP:-}
+    if [[ -n $map && $path == "${map%%:*}"/* ]]; then
+        printf '%s\n' "${map#*:}/${path#"${map%%:*}"/}"
     else
         printf '%s\n' "$path"
     fi
@@ -41,7 +44,6 @@ version=${1:-$(sed -n 's/^ *\.version = "\(.*\)",/\1/p' "$repo/build.zig.zon" | 
 version=${version:-0.1.0}
 
 build_image=bubblesub-portable-build:24.04
-test_image=bubblesub-portable-test:24.04
 
 echo "== build image =="
 docker build -t "$build_image" \
@@ -61,11 +63,9 @@ docker run --rm \
     "$build_image" \
     /bubblesub/pack/assemble.sh "$version"
 
-echo "== verify in a bare host =="
-docker build -t "$test_image" -f "$repo/pack/Dockerfile.test" "$repo/pack"
-
+echo "== verify =="
 # Unpack with the build image, which has xz; the host may not. The verification
-# run then works on exactly what a user would download.
+# runs on exactly what a user would download.
 docker run --rm -v "$out_host":/out "$build_image" \
     sh -c "tar -xJf /out/bubblesub-$version-linux-x86_64.tar.xz -C /out/.verify && \
            mv /out/.verify/bubblesub-$version-linux-x86_64 /out/.verify/bundle"
@@ -92,19 +92,30 @@ Dialogue: 0,0:00:04.50,0:00:07.50,Default,,0,0,0,,Second subtitle line
 Dialogue: 0,0:00:08.00,0:00:10.00,Default,translator,0,0,0,,Third line
 ASS
 
+# The verifier runs inside the container and writes its report and exit status
+# into the mounted directory, which is read back here: a Docker daemon behind a
+# guard socket does not always hand a container's output to the client.
 status=0
-docker run --rm \
-    -v "$work_host/bundle":/bundle:ro \
-    -v "$work_host":/data \
-    -v "$repo_host/pack/verify.sh":/verify.sh:ro \
-    -e VERSION="$version" \
-    "$test_image" \
-    sh /verify.sh || status=$?
+for kind in bare desktop; do
+    echo "-- $kind host --"
+    docker build -q --target "$kind" -t "bubblesub-portable-test-$kind:24.04" \
+        -f "$repo/pack/Dockerfile.test" "$repo/pack" > /dev/null
+    rm -f "$work/report-$kind.txt" "$work/status-$kind"
+    docker run --rm \
+        -v "$work_host/bundle":/bundle:ro \
+        -v "$work_host":/data \
+        -v "$repo_host/pack/verify.sh":/verify.sh:ro \
+        -e VERSION="$version" -e HOST_KIND="$kind" \
+        "bubblesub-portable-test-$kind:24.04" \
+        sh -c 'sh /verify.sh > /data/report-'"$kind"'.txt 2>&1; echo $? > /data/status-'"$kind" || true
+    cat "$work/report-$kind.txt"
+    [[ $(cat "$work/status-$kind" 2>/dev/null) == 0 ]] || status=1
+done
 
 if [[ $status -ne 0 ]]; then
     echo
-    echo "verification failed (status $status); the media is kept in $work" >&2
-    exit "$status"
+    echo "verification failed; the screenshots and reports are kept in $work" >&2
+    exit 1
 fi
 
 # The tarball is the deliverable; the expanded tree was only for verification.

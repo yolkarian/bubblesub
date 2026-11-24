@@ -142,54 +142,30 @@ cp /usr/share/glib-2.0/schemas/*.gschema.xml "$OUT/share/glib-2.0/schemas/"
 cp /usr/share/glib-2.0/schemas/gschema.dtd "$OUT/share/glib-2.0/schemas/" 2>/dev/null || true
 glib-compile-schemas "$OUT/share/glib-2.0/schemas"
 
-# Icon themes. Adwaita ships its symbolic icons as SVG, which GdkPixbuf can
-# only decode through its SVG loader module -- and that module is built
-# against one specific librsvg, so a bundle carrying a different librsvg
-# silently fails to load every icon. The packager therefore pre-renders the
-# symbolic icons to PNG and ships a PNG-only theme: gdk-pixbuf decodes PNG
-# natively, with no module and no librsvg at run time.
+# Icon themes. Adwaita ships its symbolic icons as SVG and GTK recolours them
+# to the widget's foreground colour, which is what keeps the toolbar icons
+# readable on a dark theme and crisp on a HiDPI display, so they stay SVG.
+# The packager ships only hicolor's index.theme: the fallback theme's
+# directory list is all GTK needs, and the icons in the build image's copy
+# belong to whatever happens to be installed there.
 cp -r /usr/share/icons/Adwaita "$OUT/share/icons/"
-cp -r /usr/share/icons/hicolor "$OUT/share/icons/"
-mkdir -p "$OUT/share/icons/default"
+rm -f "$OUT/share/icons/Adwaita/icon-theme.cache"
+mkdir -p "$OUT/share/icons/hicolor" "$OUT/share/icons/default"
+cp /usr/share/icons/hicolor/index.theme "$OUT/share/icons/hicolor/"
 cp /usr/share/icons/default/index.theme "$OUT/share/icons/default/" 2>/dev/null || true
 
-svg2png=$(mktemp)
-trap 'rm -f "$svg2png"' EXIT
-zig cc -O2 -o "$svg2png" /bubblesub/pack/svg2png.c \
-    $(pkg-config --cflags --libs librsvg-2.0) ||
-    { echo "assemble: cannot build the SVG renderer" >&2; exit 1; }
-
-# Every SVG of the symbolic and scalable directories becomes a PNG next to it
-# at the theme's nominal size. GTK then finds a PNG for each icon name, and
-# gdk-pixbuf decodes it without the SVG loader.
-adwaita="$OUT/share/icons/Adwaita"
-rendered=0
-failed=0
-# The list is materialised first: the renderer writes next to the sources and
-# the sources are deleted afterwards, and a streaming find would see that.
-mapfile -t svgs < <(find "$adwaita" -name '*.svg')
-for svg in "${svgs[@]}"; do
-    case $svg in
-        "$adwaita"/symbolic/*|"$adwaita"/symbolic-up-to-32/*)
-            size=16 ;;
-        *)
-            size=48 ;;
-    esac
-    png=${svg%.svg}.png
-    if "$svg2png" "$svg" "$png" "$size"; then
-        rendered=$((rendered + 1))
-    else
-        failed=$((failed + 1))
-    fi
+# The shared-mime-info database. gdk-pixbuf's SVG loader only claims a file
+# whose first bytes are ` <svg` or ` <!DOCTYPE svg`, and Adwaita's icons start
+# with an XML prologue, so GdkPixbuf has to ask GIO for the content type --
+# and GIO answers from this database. Without it every SVG icon fails with
+# "Couldn't recognize the image file format" even though the loader is
+# registered. Any desktop has the database; a bare host does not, and the
+# bundle must not depend on it. mime.cache is all xdgmime reads.
+mkdir -p "$OUT/share/mime"
+for f in mime.cache generic-icons icons; do
+    [[ -f /usr/share/mime/$f ]] || { echo "assemble: /usr/share/mime/$f is missing" >&2; exit 1; }
+    cp /usr/share/mime/$f "$OUT/share/mime/"
 done
-[[ $rendered -gt 0 ]] || { echo "assemble: no icon was rendered" >&2; exit 1; }
-echo "icons: pre-rendered $rendered PNGs ($failed failed)"
-
-# Drop the sources and the stale cache: a PNG-only theme cannot go back to
-# the SVG loader, and a theme cache naming removed files confuses GTK.
-find "$adwaita" -name '*.svg' -delete
-rm -f "$adwaita/icon-theme.cache"
-
 
 # Fonts: DejaVu is the UI and ASS renderer default.
 cp -r /usr/share/fonts/truetype/dejavu "$OUT/share/fonts/"
@@ -204,18 +180,14 @@ query_loaders=$(command -v gdk-pixbuf-query-loaders ||
 [[ -x $query_loaders ]] || { echo "assemble: gdk-pixbuf-query-loaders is missing" >&2; exit 1; }
 GDK_PIXBUF_MODULEDIR="$OUT/lib/gdk-pixbuf-2.0/2.10.0/loaders" \
     "$query_loaders" > "$OUT/share/gdk-pixbuf/loaders.cache.in"
-
-# The SVG loader goes: the icons are PNG now, and keeping the module would
-# only add a librsvg dependency the bundle cannot honour.
-rm -f "$OUT/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"
-sed -i '/libpixbufloader-svg\.so/,/^$/d' "$OUT/share/gdk-pixbuf/loaders.cache.in"
-grep -q 'libpixbufloader-svg' "$OUT/share/gdk-pixbuf/loaders.cache.in" && {
-    echo "assemble: the svg loader is still in the cache" >&2
-    exit 1
-}
 sed -i "s#$OUT/lib#@ROOT@/lib#g" "$OUT/share/gdk-pixbuf/loaders.cache.in"
 grep -q '@ROOT@/lib/gdk-pixbuf' "$OUT/share/gdk-pixbuf/loaders.cache.in" || {
     echo "assemble: the gdk-pixbuf loader cache has no @ROOT@ paths" >&2
+    exit 1
+}
+# SVG is what the icon theme is made of: a cache without it is a broken bundle.
+grep -q 'libpixbufloader-svg\.so' "$OUT/share/gdk-pixbuf/loaders.cache.in" || {
+    echo "assemble: the gdk-pixbuf loader cache has no svg loader" >&2
     exit 1
 }
 

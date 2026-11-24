@@ -40,7 +40,8 @@ bubblesub                launcher (sets the search paths)
 bin/bubblesub            the editor
 lib/                     shared libraries and loadable modules
 share/glib-2.0/schemas/  compiled GSettings schemas
-share/icons/             Adwaita (PNG only) + hicolor
+share/icons/             Adwaita (SVG) + hicolor's index.theme
+share/mime/              shared-mime-info database (mime.cache)
 share/fonts/             DejaVu
 share/gdk-pixbuf/        loader cache template (@ROOT@ paths)
 share/hunspell/          en_US dictionary
@@ -48,11 +49,20 @@ share/hunspell/          en_US dictionary
 
 ## Notes for packagers
 
-- The icon theme is PNG only. Adwaita ships its symbolic icons as SVG, which
-  GdkPixbuf decodes through its SVG loader module, and that module is built
-  against one exact librsvg. A bundle that carries a different librsvg fails
-  to load every icon without any error. The packager therefore pre-renders
-  the icons and ships no SVG loader and no librsvg.
+- The icons are SVG and the bundle ships gdk-pixbuf's SVG loader. GTK
+  recolours a symbolic SVG icon to the widget's foreground colour, which keeps
+  the toolbar readable on a dark theme and sharp on a HiDPI display, and a
+  desktop's own icon theme (Yaru, Papirus, Breeze: all SVG) is drawn by the
+  same loader. Plain PNGs would keep their one colour and the host's SVG
+  themes would not load at all -- every icon silently becomes an "image
+  missing" placeholder.
+- `share/mime/mime.cache` is what makes the SVG loader work on a bare host.
+  The loader only claims a file whose first bytes are ` <svg`, and Adwaita's
+  icons start with an XML prologue, so GdkPixbuf asks GIO for the content type
+  and GIO answers from the shared-mime-info database. Without it every SVG
+  fails with "Couldn't recognize the image file format" although the loader is
+  registered. A desktop has the database; the bundle carries its own so it
+  does not depend on that.
 - `share/gdk-pixbuf/loaders.cache.in` holds `@ROOT@` placeholders: the loader
   cache needs absolute paths, and the bundle can be unpacked anywhere. The
   launcher substitutes them into a per-user file under

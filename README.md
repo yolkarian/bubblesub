@@ -96,20 +96,26 @@ Fedora 40+, Arch). glibc itself, the X11/Wayland session, the GPU's OpenGL
 driver and the sound server stay on the host; see `pack/README-portable.md`
 for the whole list.
 
+If the Docker daemon sees the checkout under another path (a remote or
+guarded daemon), set `DOCKER_PATH_MAP=<path here>:<path for the daemon>`.
+
 The script builds the pinned build image, compiles with
 `-Doptimize=ReleaseSafe`, assembles the tree, then unpacks the tarball and runs
-it in a bare Ubuntu 24.04 that has none of the editor's libraries installed.
-The run checks command-line handling, that every bundled library resolves,
-that the icon theme carries PNGs only, that the editor starts with a subtitle
-file, that no icon fails to load, that a screenshot renders, that it exits 0
-on `SIGTERM`, and that the media stack (mpv, ffms2, FFmpeg) loads. Only a
-tarball that passes all of it is kept.
+it on two Ubuntu 24.04 hosts that have none of the editor's libraries
+installed (`pack/Dockerfile.test`): a bare one, and one with what an Ubuntu
+desktop adds, the shared-mime-info database and the Yaru icon theme. On each
+the editor starts with a subtitle file on a light and on a dark theme and has
+to exit 0 on `SIGTERM`; no icon may fail to load, the eight toolbar icons next
+to the video preview must all differ (a missing icon is drawn as the same
+placeholder everywhere) and take the theme's foreground colour, and the media
+stack (mpv, ffms2, FFmpeg) has to load. Only a tarball that passes all of it
+is kept.
 
-The icon theme is PNG only on purpose: Adwaita's symbolic icons are SVG, and
-GdkPixbuf decodes those through its SVG loader module, which only works with
-the exact librsvg it was built against. Pre-rendering the icons removes both
-the module and the librsvg dependency from the bundle. `pack/README-portable.md`
-documents this and the rest of the layout.
+The icons stay SVG and the bundle carries gdk-pixbuf's SVG loader and the MIME
+database: GTK recolours symbolic SVG icons to the widget's foreground colour
+(readable on a dark theme, sharp on a HiDPI display) and loads the SVG icons of
+a desktop's own theme (Yaru, Papirus, Breeze) with that loader.
+`pack/README-portable.md` documents this and the rest of the layout.
 
 ## Documentation
 

@@ -25,8 +25,11 @@ if [ -d /usr/share/glib-2.0/schemas ]; then
     export GSETTINGS_SCHEMA_DIR="$GSETTINGS_SCHEMA_DIR:/usr/share/glib-2.0/schemas"
 fi
 
-# Icon themes (Adwaita is bundled) and the rest of the XDG data.
-export XDG_DATA_DIRS="$root/share:/usr/local/share:/usr/share"
+# Icon themes (Adwaita is bundled), the MIME database and the rest of the XDG
+# data. The bundle goes first but the host's directories stay: a desktop's own
+# icon theme, and on NixOS or with Flatpak the only place the system data
+# lives, are found through XDG_DATA_DIRS.
+export XDG_DATA_DIRS="$root/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
 # Fonts: fontconfig reads one config file, so wrap the host's to add the
 # bundled DejaVu on top of the system font directories. The gdk-pixbuf loader
