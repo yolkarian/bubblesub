@@ -81,6 +81,36 @@ just run     # run the editor from the release image
 just test    # run the tests in the tests image
 ```
 
+## Portable Linux build
+
+`pack/build-bundle.sh` (or `just portable`) produces
+`dist/bubblesub-<version>-linux-x86_64.tar.xz`: a self-contained x86_64 tree
+with GTK, libmpv, ffms2, libass, FFmpeg, enchant-2, the GSettings schemas, the
+Adwaita icons and DejaVu, plus a `bubblesub` launcher that points the loader
+and the module search paths at the bundled copies. Unpack it anywhere and run
+`./bubblesub`.
+
+The bundle is built on Ubuntu 24.04, the oldest release with GTK 4.10+, so it
+runs on any host with **glibc 2.39 or newer** (Ubuntu 24.04+, Debian 13+,
+Fedora 40+, Arch). glibc itself, the X11/Wayland session, the GPU's OpenGL
+driver and the sound server stay on the host; see `pack/README-portable.md`
+for the whole list.
+
+The script builds the pinned build image, compiles with
+`-Doptimize=ReleaseSafe`, assembles the tree, then unpacks the tarball and runs
+it in a bare Ubuntu 24.04 that has none of the editor's libraries installed.
+The run checks command-line handling, that every bundled library resolves,
+that the icon theme carries PNGs only, that the editor starts with a subtitle
+file, that no icon fails to load, that a screenshot renders, that it exits 0
+on `SIGTERM`, and that the media stack (mpv, ffms2, FFmpeg) loads. Only a
+tarball that passes all of it is kept.
+
+The icon theme is PNG only on purpose: Adwaita's symbolic icons are SVG, and
+GdkPixbuf decodes those through its SVG loader module, which only works with
+the exact librsvg it was built against. Pre-rendering the icons removes both
+the module and the librsvg dependency from the bundle. `pack/README-portable.md`
+documents this and the rest of the layout.
+
 ## Documentation
 
 #### Default hotkeys and commands

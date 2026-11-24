@@ -45,9 +45,10 @@ pub const EnchantSpellChecker = struct {
 
     /// Requests a dictionary for `language`, like `enchant.Dict(language)`.
     ///
-    /// `pwl` optionally overrides the personal word list file used by
-    /// [`add`] (Python: `enchant.request_pwl_dict`); production passes `null`
-    /// to use enchant's default (`$XDG_CONFIG_HOME/enchant/<lang>.dic`).
+    /// `pwl` optionally replaces the personal word list file [`add`] writes to
+    /// (`enchant.request_pwl_dict`: the dictionary carries nothing but the
+    /// words of that file). Production passes `null` to use enchant's default
+    /// (`$XDG_CONFIG_HOME/enchant/<lang>.dic`).
     pub fn init(
         gpa: Allocator,
         language: []const u8,
@@ -70,7 +71,7 @@ pub const EnchantSpellChecker = struct {
             if (pwl) |path| {
                 const pwl_z = try gpa.dupeSentinel(u8, path, 0);
                 defer gpa.free(pwl_z);
-                break :blk c.enchant_broker_request_dict_with_pwl(broker, language_z.ptr, pwl_z.ptr);
+                break :blk c.enchant_broker_request_pwl_dict(broker, pwl_z.ptr);
             }
             break :blk c.enchant_broker_request_dict(broker, language_z.ptr);
         } orelse {

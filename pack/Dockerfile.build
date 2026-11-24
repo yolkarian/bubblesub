@@ -1,0 +1,33 @@
+# Build environment for the portable Linux tarball.
+#
+# Ubuntu 24.04 is the oldest release that ships GTK 4.10+ (4.14 here), so a
+# bundle built on it runs on any distro with glibc >= 2.39.
+#
+# The Zig toolchain is copied out of the development image instead of being
+# downloaded: ziglang.org is not reachable at usable speed from every build
+# host, and the dev image already pins the same version.
+ARG ZIG_IMAGE=bubblesub-zig-dev:fresh
+
+FROM ${ZIG_IMAGE} AS zig
+
+FROM ubuntu:24.04
+
+ARG ZIG_VERSION=0.17.0
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl xz-utils git pkg-config binutils file tar \
+        libgtk-4-dev libmpv-dev libffms2-dev libenchant-2-dev libass-dev \
+        libepoxy-dev librsvg2-common libyaml-dev libpcre2-dev libsndfile1-dev \
+        libswscale-dev libgdk-pixbuf-2.0-dev librsvg2-dev \
+        hunspell-en-us fonts-dejavu-core fonts-noto-cjk \
+        xvfb xauth xdotool x11-utils imagemagick ffmpeg \
+        libgl1-mesa-dri libegl-mesa0 libglx-mesa0 && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+COPY --from=zig /opt/zig-x86_64-linux-0.17.0 /opt/zig-x86_64-linux-0.17.0
+RUN ln -s /opt/zig-x86_64-linux-0.17.0/zig /usr/local/bin/zig && zig version
+
+ENV GTK_A11Y=none
+ENV LIBGL_ALWAYS_SOFTWARE=1
+WORKDIR /bubblesub

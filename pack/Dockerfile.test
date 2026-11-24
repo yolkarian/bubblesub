@@ -1,0 +1,13 @@
+# Verifies the portable bundle on a host with none of the editor's libraries
+# installed: no GTK, no mpv, no FFmpeg, no ffms2, no libass.
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        xvfb xauth xdotool x11-utils imagemagick \
+        libgl1-mesa-dri libegl-mesa0 libglx-mesa0 libgl1 \
+        fontconfig \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+ENV GTK_A11Y=none LIBGL_ALWAYS_SOFTWARE=1
+WORKDIR /test

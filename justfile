@@ -4,6 +4,7 @@
 #   just test      # unit tests in the tests image
 #   just run       # the editor in the tests image, with the host's X11/PulseAudio
 #   just docs      # regenerate docs/doc.md
+#   just portable  # portable Linux tarball in dist/ (built and verified in Docker)
 
 # Native builds need Zig 0.17 and the GTK/mpv/ffms2/enchant/libass dev packages
 # (see README.md); everything below runs inside the dev container instead.
@@ -40,6 +41,11 @@ run:
 # Regenerates docs/doc.md in the source tree (`src/doc_main.zig`).
 docs:
     docker run --rm -v $(pwd):/bubblesub -w /bubblesub bubblesub-dev zig build docs
+
+# Portable Linux tarball: builds on Ubuntu 24.04 (GTK 4.14, glibc 2.39) and
+# verifies the bundle in a bare image without any of the editor's libraries.
+portable *args:
+    ./pack/build-bundle.sh {{args}}
 
 # `zig fmt` over everything the build compiles.
 fmt:
