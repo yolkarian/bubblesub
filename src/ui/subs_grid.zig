@@ -12,9 +12,11 @@
 //! * the selection is mirrored both ways with `api.subs.selected_indexes`,
 //!   and a single selection moves the playhead (throttled by
 //!   `SEEK_THRESHOLD`, the port of `_sync_api_selection_to_video`);
-//! * a right click opens the `MenuContext.subtitles_grid` menu, the column
-//!   headers carry the show/hide menu, and the `subtitles_grid` hotkey
-//!   context applies while the grid has the focus.
+//! * a right click anywhere in the viewport (the empty space below the last
+//!   row included, so an empty document has the menu too) selects the row
+//!   under the pointer and opens the `MenuContext.subtitles_grid` menu there,
+//!   the column headers carry the show/hide menu, and the `subtitles_grid`
+//!   hotkey context applies while the grid has the focus.
 //!
 //! Keyboard: `GtkColumnView` moves the cursor with the arrow keys and handles
 //! `Ctrl+A`/`Home`/`End` through its selection model, so the grid only keeps
@@ -497,18 +499,25 @@ pub const SubsGrid = struct {
     // -- controllers -------------------------------------------------------
 
     fn installControllers(self: *SubsGrid) void {
-        // The right click gesture lives on the cells, not on the scrolled
-        // window: `GtkGestureClick` claims the sequence as soon as it sees a
-        // press, so a capture-phase controller above the column view would
-        // swallow the header's own click and its column menu would never
-        // open.
-        //
         // `setTabKeyNavigation(False)`: Tab walks the focus chain instead of
         // moving the cursor.
         const keys = c.gtk_event_controller_key_new().?;
         c.gtk_event_controller_set_propagation_phase(@ptrCast(keys), c.GTK_PHASE_CAPTURE);
         _ = gtk.connect(keys, "key-pressed", onGridKeyPressed, self);
         c.gtk_widget_add_controller(self.view, @ptrCast(keys));
+
+        // `customContextMenuRequested`: the right click of the viewport. It is
+        // one gesture on the scrolled window, not one per cell: the empty
+        // space below the last row has no cell, and an empty document has
+        // nothing else. The bubble phase lets the column headers' own menu
+        // gesture run first, and `onRightClick` ignores whatever is not the
+        // list body: a capture-phase `GtkGestureClick` claims the sequence as
+        // soon as it sees a press, which would keep the header's click from
+        // arriving and its column menu from ever opening.
+        const click = c.gtk_gesture_click_new().?;
+        c.gtk_gesture_single_set_button(@ptrCast(@alignCast(click)), c.GDK_BUTTON_SECONDARY);
+        _ = gtk.connect(click, "pressed", onRightClick, self);
+        c.gtk_widget_add_controller(self.scrolled, @ptrCast(click));
     }
 
     /// Rebuilds the delegate's colours (`SubtitlesGridDelegate.on_theme_change`,
@@ -555,6 +564,9 @@ pub const SubsGrid = struct {
         if (popover == null) return;
         self.context_popover = @ptrCast(@alignCast(popover));
         c.gtk_popover_set_has_arrow(@ptrCast(@alignCast(popover)), gtk.FALSE);
+        // A `QMenu` opens with its corner at the pointer; a popover is
+        // centred on the rectangle it points at unless it is start-aligned.
+        c.gtk_widget_set_halign(@ptrCast(@alignCast(popover)), c.GTK_ALIGN_START);
     }
 
     /// `_open_subs_menu`: shows the menu at `x`/`y` in grid coordinates.
@@ -569,6 +581,48 @@ pub const SubsGrid = struct {
         };
         c.gtk_popover_set_pointing_to(popover, &rect);
         c.gtk_menu_button_popup(@ptrCast(button.root()));
+    }
+
+    /// What a right click landed on.
+    const Hit = struct {
+        /// Inside the list, as opposed to the header row, the scrollbars or
+        /// anything else around it.
+        body: bool = false,
+        /// The cell under the pointer, when the click is on a row.
+        cell: ?*CellState = null,
+    };
+
+    /// Classifies the widget under a right click by walking up to the view.
+    fn hitTest(self: *SubsGrid, picked: gtk.Widget) Hit {
+        var hit = Hit{};
+        var widget = picked;
+        while (widget != null) : (widget = c.gtk_widget_get_parent(widget)) {
+            if (hit.cell == null) hit.cell = self.cellOf(widget);
+            if (isHeaderRow(widget)) return .{};
+            if (widget == self.view) {
+                hit.body = true;
+                return hit;
+            }
+        }
+        return .{};
+    }
+
+    fn cellOf(self: *SubsGrid, widget: gtk.Widget) ?*CellState {
+        for (self.cells.items) |cell| {
+            if (@intFromPtr(cell.area) == @intFromPtr(widget)) return cell;
+        }
+        return null;
+    }
+
+    /// `QAbstractItemView.mousePressEvent` for the right button: the row under
+    /// the pointer becomes the selection unless it belongs to it already, and
+    /// Shift or Ctrl leave the selection alone.
+    fn selectRowUnderPointer(self: *SubsGrid, cell: *CellState, modifiers: c.GdkModifierType) void {
+        if ((modifiers & (c.GDK_SHIFT_MASK | c.GDK_CONTROL_MASK)) != 0) return;
+        const position = c.gtk_list_item_get_position(cell.item);
+        if (position == c.GTK_INVALID_LIST_POSITION) return;
+        if (c.gtk_selection_model_is_selected(@ptrCast(self.selection), position) != 0) return;
+        _ = c.gtk_selection_model_select_item(@ptrCast(self.selection), position, gtk.TRUE);
     }
 
     // -- repainting --------------------------------------------------------
@@ -930,13 +984,6 @@ fn onCellSetup(_: ?*c.GObject, item: ?*c.GObject, data: ?*anyopaque) callconv(.c
     const area: *c.GtkDrawingArea = @ptrCast(@alignCast(c.gtk_drawing_area_new()));
     state.area = area;
     c.gtk_drawing_area_set_content_height(area, self.row_height);
-
-    // Per-cell right click (`customContextMenuRequested`): see
-    // `installControllers` for why this is not on the view.
-    const click = c.gtk_gesture_click_new().?;
-    c.gtk_gesture_single_set_button(@ptrCast(@alignCast(click)), c.GDK_BUTTON_SECONDARY);
-    _ = gtk.connect(click, "pressed", onCellRightClick, self);
-    c.gtk_widget_add_controller(@ptrCast(area), @ptrCast(click));
     c.gtk_drawing_area_set_draw_func(area, onCellDraw, state, onCellDestroy);
     c.gtk_list_item_set_child(list_item, @ptrCast(area));
     self.cells.append(self.app.gpa, state) catch {
@@ -989,15 +1036,25 @@ fn onToggleColumnAction(action: ?*c.GObject, _: ?*c.GVariant, data: ?*anyopaque)
     }
 }
 
-/// `customContextMenuRequested`: a right click on a row opens the subtitles
-/// menu at the pointer.
-fn onCellRightClick(gesture: ?*c.GtkGestureClick, _: c_int, x: f64, y: f64, data: ?*anyopaque) callconv(.c) void {
+/// The column view's header row (`columnview > header` in GTK's CSS tree).
+fn isHeaderRow(widget: gtk.Widget) bool {
+    const name = c.gtk_widget_get_css_name(widget);
+    return name != null and std.mem.eql(u8, std.mem.span(name), "header");
+}
+
+/// `customContextMenuRequested`: a right click in the list selects the row
+/// under the pointer and opens the subtitles menu there.
+fn onRightClick(gesture: ?*c.GtkGestureClick, _: c_int, x: f64, y: f64, data: ?*anyopaque) callconv(.c) void {
     const self: *SubsGrid = @ptrCast(@alignCast(data.?));
-    const widget = c.gtk_event_controller_get_widget(@ptrCast(gesture));
-    if (widget == null) return;
+    const hit = self.hitTest(c.gtk_widget_pick(self.scrolled, x, y, c.GTK_PICK_DEFAULT));
+    if (!hit.body) return;
+    if (hit.cell) |cell| {
+        self.selectRowUnderPointer(cell, c.gtk_event_controller_get_current_event_state(@ptrCast(gesture)));
+    }
+
     const point = c.graphene_point_t{ .x = @floatCast(x), .y = @floatCast(y) };
     var out: c.graphene_point_t = undefined;
-    if (c.gtk_widget_compute_point(widget, self.widget, &point, &out) == 0) {
+    if (c.gtk_widget_compute_point(self.scrolled, self.widget, &point, &out) == 0) {
         self.openSubsMenu(x, y);
         return;
     }
