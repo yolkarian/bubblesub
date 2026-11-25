@@ -7,10 +7,14 @@
 #   1. build the pinned build image (Ubuntu 24.04 + Zig + the dev libraries),
 #   2. `zig build -Doptimize=ReleaseSafe` inside it,
 #   3. assemble the bundle (libraries, schemas, icons, fonts, loaders),
-#   4. verify the tarball on two Ubuntu 24.04 hosts that have none of the
+#   4. verify the tarball on three Ubuntu 24.04 hosts that have none of the
 #      editor's libraries (pack/Dockerfile.test): a bare one and one with the
-#      MIME database and the Yaru icons a desktop adds. Both start the editor,
-#      render it on a light and a dark theme and shut it down with SIGTERM.
+#      MIME database and the Yaru icons a desktop adds, both under an X
+#      server, and one under a Wayland compositor. All start the editor,
+#      render it on the dark theme (the X hosts on the light one too),
+#      right-click the grid, its column headers and its rows, play a video
+#      and shut the editor down with SIGTERM; the Wayland host also checks
+#      that the editor is a native Wayland client, not an X11 one on XWayland.
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -92,22 +96,29 @@ Dialogue: 0,0:00:04.50,0:00:07.50,Default,,0,0,0,,Second subtitle line
 Dialogue: 0,0:00:08.00,0:00:10.00,Default,translator,0,0,0,,Third line
 ASS
 
+# The same file remembering a video and an audio file, for the video preview
+# and the spectrogram.
+awk '{ print } /^PlayResY:/ { print "Video File: sample.mkv"; print "Audio File: sample.mkv" }' \
+    "$work/demo.ass" > "$work/demo-video.ass"
+
 # The verifier runs inside the container and writes its report and exit status
 # into the mounted directory, which is read back here: a Docker daemon behind a
 # guard socket does not always hand a container's output to the client.
 status=0
-for kind in bare desktop; do
+for kind in bare desktop wayland; do
     echo "-- $kind host --"
     docker build -q --target "$kind" -t "bubblesub-portable-test-$kind:24.04" \
         -f "$repo/pack/Dockerfile.test" "$repo/pack" > /dev/null
+    script=verify.sh
+    [[ $kind == wayland ]] && script=verify-wayland.sh
     rm -f "$work/report-$kind.txt" "$work/status-$kind"
     docker run --rm \
         -v "$work_host/bundle":/bundle:ro \
         -v "$work_host":/data \
-        -v "$repo_host/pack/verify.sh":/verify.sh:ro \
+        -v "$repo_host/pack":/pack:ro \
         -e VERSION="$version" -e HOST_KIND="$kind" \
         "bubblesub-portable-test-$kind:24.04" \
-        sh -c 'sh /verify.sh > /data/report-'"$kind"'.txt 2>&1; echo $? > /data/status-'"$kind" || true
+        sh -c 'sh /pack/'"$script"' > /data/report-'"$kind"'.txt 2>&1; echo $? > /data/status-'"$kind" || true
     cat "$work/report-$kind.txt"
     [[ $(cat "$work/status-$kind" 2>/dev/null) == 0 ]] || status=1
 done

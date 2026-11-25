@@ -101,15 +101,19 @@ guarded daemon), set `DOCKER_PATH_MAP=<path here>:<path for the daemon>`.
 
 The script builds the pinned build image, compiles with
 `-Doptimize=ReleaseSafe`, assembles the tree, then unpacks the tarball and runs
-it on two Ubuntu 24.04 hosts that have none of the editor's libraries
-installed (`pack/Dockerfile.test`): a bare one, and one with what an Ubuntu
-desktop adds, the shared-mime-info database and the Yaru icon theme. On each
-the editor starts with a subtitle file on a light and on a dark theme and has
-to exit 0 on `SIGTERM`; no icon may fail to load, the eight toolbar icons next
-to the video preview must all differ (a missing icon is drawn as the same
-placeholder everywhere) and take the theme's foreground colour, and the media
-stack (mpv, ffms2, FFmpeg) has to load. Only a tarball that passes all of it
-is kept.
+it on three Ubuntu 24.04 hosts that have none of the editor's libraries
+installed (`pack/Dockerfile.test`): a bare one, one with what an Ubuntu desktop
+adds (the shared-mime-info database and the Yaru icon theme), and one that runs
+a headless Wayland compositor (sway) in place of an X server. On each the
+editor starts with a subtitle file on a dark theme (the X hosts also on a light
+one) and has to exit 0 on `SIGTERM`; no icon may fail to load, the eight
+toolbar icons next to the video preview must all differ (a missing icon is
+drawn as the same placeholder everywhere) and take the theme's foreground
+colour, a right click must open the subtitles menu in the grid (empty or not)
+and the column menu on a header, and the video preview must show a frame, on
+GLX and on EGL. On the Wayland host the editor also has to be a native Wayland
+client, not an X11 one on XWayland. Only a tarball that passes all of it is
+kept.
 
 The icons stay SVG and the bundle carries gdk-pixbuf's SVG loader and the MIME
 database: GTK recolours symbolic SVG icons to the widget's foreground colour

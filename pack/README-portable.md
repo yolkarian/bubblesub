@@ -24,7 +24,11 @@ Not bundled:
 - **glibc 2.39 or newer** — Ubuntu 24.04, Debian 13, Fedora 40, Arch and
   anything newer. The C library is deliberately left to the host: its loader,
   NSS and gconv modules are tied to the kernel and to the exact glibc build.
-- **An X11 or Wayland session and the GPU's OpenGL driver.** The video preview
+- **An X11 or Wayland session and the GPU's OpenGL driver.** On a Wayland
+  desktop the editor is a native Wayland client: GTK uses Wayland whenever the
+  session provides it, and the launcher leaves that choice alone.
+  `GDK_BACKEND=x11 ./bubblesub` runs it on XWayland instead, the way out of a
+  driver or compositor that cannot do GTK 4 on Wayland. The video preview
   renders through OpenGL. With no driver, software rendering works:
   `LIBGL_ALWAYS_SOFTWARE=1 ./bubblesub`.
 - **A PulseAudio or PipeWire sound server** for playback. Without one the
@@ -68,8 +72,10 @@ share/hunspell/          en_US dictionary
   launcher substitutes them into a per-user file under
   `$XDG_RUNTIME_DIR/bubblesub-<uid>/` on every start; the bundle itself stays
   read-only.
-- glibc, libGL/libEGL/libGLESv2, the DRM/EGL vendor drivers and the display
-  server are intentionally not bundled.
+- glibc, the GPU drivers (Mesa's DRI, EGL and GLX libraries, NVIDIA's) and the
+  display server are intentionally not bundled. libglvnd's dispatch libraries
+  (libEGL, libGL, libGLX, libGLESv2) are, and reach the host's drivers through
+  its vendor files (`/usr/share/glvnd`).
 
 ## Plugins
 

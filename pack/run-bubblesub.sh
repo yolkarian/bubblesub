@@ -54,6 +54,11 @@ if [ -f "$host_conf" ]; then
 fi
 
 export GTK_A11Y="${GTK_A11Y:-none}"
-export GDK_BACKEND="${GDK_BACKEND:-x11,wayland}"
+
+# GDK_BACKEND is left alone: GTK opens a Wayland connection when the session
+# has one (WAYLAND_DISPLAY) and falls back to X11 otherwise, so the editor is
+# a native Wayland client on a Wayland desktop. Setting GDK_BACKEND=x11 forces
+# XWayland, which is the way out of a driver or compositor that cannot do
+# GTK 4 on Wayland.
 
 exec "$root/bin/bubblesub" "$@"
