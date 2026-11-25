@@ -9,6 +9,8 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const reload_cmds: api.Command = .{
     .names = &.{"reload-cmds"},
+    .category = .app,
+    .kind = .app,
     .help_text = "Rescans filesystem for commands.",
     .run = run,
 };

@@ -5,7 +5,9 @@
 //! into a list of subtitle indexes: `all`, `none`, `selected`, `first`,
 //! `last`, `one-above`, `one-below`, `ask-number`, `ask-time` and the index
 //! syntax `1`, `1,2`, `2..4` (with its quirks: a single `0` is skipped, ranges
-//! may be reversed, indexes outside the file are dropped).
+//! may be reversed, indexes outside the file are dropped). `at=TIME` and
+//! `nearest=TIME` pick lines by time without a dialog, for scripts: the
+//! lines shown at TIME, or the line closest to it (like `ask-time`).
 //!
 //! `makesSense` backs the `is_enabled` of every command taking a target, so
 //! menu items grey out exactly when the Python ones did.
@@ -23,6 +25,7 @@ const fmt = @import("fmt");
 const unicode = @import("util").unicode;
 const Api = api.Api;
 const Event = fmt.ass.Event;
+const Pts = @import("pts.zig").Pts;
 
 pub const SubtitlesSelection = struct {
     api: *Api,
@@ -79,6 +82,9 @@ pub const SubtitlesSelection = struct {
         }
 
         if (std.mem.eql(u8, target, "selected")) return self.api.subs.hasSelection();
+        if (std.mem.startsWith(u8, target, "at=") or std.mem.startsWith(u8, target, "nearest=")) {
+            return self.api.subs.events().len() > 0;
+        }
 
         var arena_state = std.heap.ArenaAllocator.init(self.api.gpa);
         defer arena_state.deinit();
@@ -105,6 +111,10 @@ pub const SubtitlesSelection = struct {
         if (std.mem.eql(u8, self.target, "last")) return self.last(gpa);
         if (std.mem.eql(u8, self.target, "ask-number")) return self.askNumber(gpa);
         if (std.mem.eql(u8, self.target, "ask-time")) return self.askTime(gpa);
+        if (std.mem.startsWith(u8, self.target, "at=")) return self.atTime(gpa, self.target["at=".len..]);
+        if (std.mem.startsWith(u8, self.target, "nearest=")) {
+            return self.closestTo(gpa, try self.evalTime(gpa, self.target["nearest=".len..]));
+        }
 
         const raw = switch (try matchIndexes(gpa, self.target)) {
             .not_indexes => return self.unknownTarget(gpa),
@@ -272,13 +282,18 @@ pub const SubtitlesSelection = struct {
             .relative_checked = false,
             .show_radio = false,
         }) orelse return error.CommandCanceled;
+        return self.closestTo(gpa, answer.value);
+    }
 
+    /// The line whose centre is closest to `pts` (the first on a tie).
+    fn closestTo(self: *SubtitlesSelection, gpa: Allocator, pts: i64) Error![]usize {
+        const events = self.api.subs.events();
         var best_distance: f64 = std.math.inf(f64);
         var best_index: ?usize = null;
-        for (0..count) |i| {
+        for (0..events.len()) |i| {
             const event = events.get(i);
             const center = @as(f64, @floatFromInt(event.start + event.end)) / 2.0;
-            const distance = @abs(@as(f64, @floatFromInt(answer.value)) - center);
+            const distance = @abs(@as(f64, @floatFromInt(pts)) - center);
             if (distance < best_distance) {
                 best_distance = distance;
                 best_index = i;
@@ -287,6 +302,37 @@ pub const SubtitlesSelection = struct {
         const result = try gpa.alloc(usize, 1);
         result[0] = best_index orelse return gpa.realloc(result, 0);
         return result;
+    }
+
+    /// `at=TIME`: every line shown at TIME (`start <= TIME < end`).
+    fn atTime(self: *SubtitlesSelection, gpa: Allocator, text: []const u8) Error![]usize {
+        const pts = try self.evalTime(gpa, text);
+        const events = self.api.subs.events();
+        var result: std.ArrayList(usize) = .empty;
+        errdefer result.deinit(gpa);
+        for (0..events.len()) |i| {
+            const event = events.get(i);
+            if (event.start <= pts and pts < event.end) try result.append(gpa, i);
+        }
+        return result.toOwnedSlice(gpa);
+    }
+
+    /// Evaluates the TIME of `at=` / `nearest=`: any time expression, a bare
+    /// number being milliseconds.
+    fn evalTime(self: *SubtitlesSelection, gpa: Allocator, text: []const u8) Error!i64 {
+        var bare = text.len > 0;
+        for (text) |char| bare = bare and std.ascii.isDigit(char);
+        const expr = if (bare) try gpa.print("{s}ms", .{text}) else text;
+        defer if (bare) gpa.free(expr);
+        var pts: Pts = .{ .api = self.api, .expr = expr };
+        return pts.get(gpa, null, false) catch |err| switch (err) {
+            error.CommandCanceled => error.CommandCanceled,
+            error.OutOfMemory => error.OutOfMemory,
+            error.CommandError, error.ResourceUnavailable => {
+                self.message = gpa.print("invalid time in \"{s}\": {s}", .{ self.target, pts.message }) catch "";
+                return error.UnknownSelectionTarget;
+            },
+        };
     }
 };
 

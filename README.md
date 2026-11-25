@@ -24,6 +24,8 @@
 - **I can sub an entire episode without ever having to touch the mouse**
 - Mouse users are not excluded and can click their way to all the commands
 - **Robust plugin API** (everything GUI is capable of can be done through the API)
+- **Scriptable from the shell**: `bubblesub-cli` drives the GUI you are using
+  or a headless session, for scripts and AI agents
 - **Simple architecture** (Commands ↔ API ↔ GUI)
 - Separate control for persistent inline comments (useful for translating)
 - Newlines support in the editor
@@ -104,16 +106,18 @@ The script builds the pinned build image, compiles with
 it on three Ubuntu 24.04 hosts that have none of the editor's libraries
 installed (`pack/Dockerfile.test`): a bare one, one with what an Ubuntu desktop
 adds (the shared-mime-info database and the Yaru icon theme), and one that runs
-a headless Wayland compositor (sway) in place of an X server. On each the
-editor starts with a subtitle file on a dark theme (the X hosts also on a light
-one) and has to exit 0 on `SIGTERM`; no icon may fail to load, the eight
-toolbar icons next to the video preview must all differ (a missing icon is
-drawn as the same placeholder everywhere) and take the theme's foreground
-colour, a right click must open the subtitles menu in the grid (empty or not)
-and the column menu on a header, and the video preview must show a frame, on
-GLX and on EGL. On the Wayland host the editor also has to be a native Wayland
-client, not an X11 one on XWayland. Only a tarball that passes all of it is
-kept.
+a headless Wayland compositor (sway) in place of an X server. On each
+`bubblesub-cli` starts a headless session with a video, edits, measures and
+saves through it, then edits the running GUI, whose grid must show the change
+at once. The editor starts with a subtitle file on a dark theme (the X hosts
+also on a light one) and has to exit 0 on `SIGTERM`; no icon may fail to load,
+the eight toolbar icons next to the video preview must all differ (a missing
+icon is drawn as the same placeholder everywhere) and take the theme's
+foreground colour, a right click must open the subtitles menu in the grid
+(empty or not) and the column menu on a header, and the video preview must show
+a frame, on GLX and on EGL. On the Wayland host the editor also has to be a
+native Wayland client, not an X11 one on XWayland. Only a tarball that passes
+all of it is kept.
 
 The icons stay SVG and the bundle carries gdk-pixbuf's SVG loader and the MIME
 database: GTK recolours symbolic SVG icons to the widget's foreground colour
@@ -121,12 +125,50 @@ database: GTK recolours symbolic SVG icons to the widget's foreground colour
 a desktop's own theme (Yaru, Papirus, Breeze) with that loader.
 `pack/README-portable.md` documents this and the rest of the layout.
 
+## Scripting: bubblesub-cli
+
+`bubblesub-cli` runs bubblesub's commands from the shell, against the GUI a
+person is using or against a headless session without a window:
+
+```sh
+bubblesub-cli start ep01.ass                  # a headless session
+bubblesub-cli sub-list --limit 20             # the first lines, as JSON
+bubblesub-cli sub-set -t 3 --text 'Hello'     # one undo step, like a menu click
+bubblesub-cli save
+bubblesub-cli stop
+```
+
+Every command of the editor is a verb (`bubblesub-cli help` lists them), plus
+commands made for scripts: `sub-list`, `state`, `style-*`, `info-*`,
+`sub-find`/`sub-replace`, `spell-list`, `sub-tag`, `video-frames`,
+`audio-levels`, `render-spectrogram` and more. The answer is one JSON object
+with what changed (`changes`, `rev`) or what was asked for (`result`), and
+failures have stable error codes and exit statuses (`needs_input` when a
+command would have asked a question, `unsaved_changes`, `conflict` with
+`--if-rev`, …). `--dry-run`, `--if-rev`, `batch` (one undo step for many
+commands), `watch` and `wait` make it safe to use next to a person: the GUI
+shows every change at once and Ctrl+Z undoes it.
+
+The GUI accepts the CLI unless started with `--no-control`; `bubblesub
+--headless [--detach] [--name NAME] FILE` starts a session without a window
+(`bubblesub-cli start` does that for you). A headless session reads the
+configuration but never writes it. Sessions live in
+`$XDG_RUNTIME_DIR/bubblesub/` (else `/tmp/bubblesub-<uid>/`) as a private
+Unix socket and a JSON record each.
+
+[`docs/skill/bubblesub-cli/SKILL.md`](docs/skill/bubblesub-cli/SKILL.md) is
+the complete guide, written as an agent skill; `bubblesub-cli skill` prints the
+one matching the binary. The client is a static Linux executable without libc,
+so it runs on any distribution.
+
 ## Documentation
 
 #### Default hotkeys and commands
 
 Please see [this file](docs/doc.md). It is generated from the built-in hotkeys
-and the command catalogue with `zig build docs` (`just docs`).
+and the command catalogue with `zig build docs` (`just docs`). The CLI guide,
+[`docs/skill/bubblesub-cli/SKILL.md`](docs/skill/bubblesub-cli/SKILL.md), is
+generated the same way with `zig build skill`.
 
 #### API
 
@@ -165,8 +207,10 @@ A plugin registers commands and "Plugins" menu entries through the host API it
 receives in `bubblesub_plugin_init`; the API gives it access to the subtitles
 (event getters/setters, insertion and removal), the selection, the undo stack,
 the playhead, argument parsing (`SubtitlesSelection` and `Pts` expressions) and
-logging. The ABI is a plain C interface (`src/plugin/bubblesub_plugin.h`), so
-plugins can be written in any language that can build a shared library:
+logging, and (ABI version 2) a structured result that `bubblesub-cli` prints.
+The host still loads version 1 plugins. The ABI is a plain C interface
+(`src/plugin/bubblesub_plugin.h`), so plugins can be written in any language
+that can build a shared library:
 
 - [Zig example plugin](examples/plugin): `sub-swap-text-note` swaps the text
   and the notes of the selected subtitles in one undo step, has a "Subtitle
@@ -201,6 +245,9 @@ own `test-<module>` build step:
 | `cmd` | every built-in command | `cmd/` |
 | `ui` | GTK 4 front-end | `ui/` (Qt5) |
 | `plugin` | shared-library plugin host and C ABI | `pluginbase` + `api/cmd.py` |
+| `protocol` | the CLI's wire contract: session records, error codes | — |
+| `control` | control server (Unix socket on the GLib loop), CLI runner, headless frontend | — |
+| `src/cli/` | `bubblesub-cli`, a static client, and the generated help and skill | — |
 
 The dependency direction is the Python one: `cmd` and the plugin API talk to
 `api`, the `ui` drives both and never the other way round, and everything
@@ -211,7 +258,8 @@ below rests on `util`.
 - Build: `zig build`
 - Run the tests: `zig build test` (or a single module:
   `zig build test-cmd`)
-- Regenerate the documentation: `zig build docs`
+- Regenerate the documentation: `zig build docs`; the CLI skill:
+  `zig build skill` (`zig build test` fails while it is stale)
 - Format: `zig fmt build.zig src examples`
 - Run the editor under a virtual X server:
 

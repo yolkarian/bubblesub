@@ -157,6 +157,8 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const spell_check: api.Command = .{
     .names = &.{"spell-check"},
+    .category = .spell,
+    .kind = .interactive,
     .help_text = "Opens up the spell check dialog.",
     .isEnabled = isEnabled,
     .run = run,

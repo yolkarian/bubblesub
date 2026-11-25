@@ -15,10 +15,13 @@ const sub_util = @import("sub_util.zig");
 /// `sub-stretch [-t|--target=selected] [--no-align] -s|--start -e|--end`.
 pub const sub_stretch: api.Command = .{
     .names = &.{"sub-stretch"},
+    .category = .edit,
+    .kind = .edit,
     .help_text = "Stretches given subtitles to fit between new timestamp range.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .flags = &.{ "-t", "--target" },
             .default = sub_util.default_target,
             .help = "subtitles to stretch",
@@ -31,12 +34,14 @@ pub const sub_stretch: api.Command = .{
         },
         .{
             .dest = "start",
+            .value_type = .time,
             .flags = &.{ "-s", "--start" },
             .required = true,
             .help = "starting subtitle new start timestamp",
         },
         .{
             .dest = "end",
+            .value_type = .time,
             .flags = &.{ "-e", "--end" },
             .required = true,
             .help = "ending subtitle new start timestamp",

@@ -27,6 +27,8 @@ fn redoRun(ctx: *api.Context) anyerror!void {
 
 pub const undo: api.Command = .{
     .names = &.{"undo"},
+    .category = .undo,
+    .kind = .edit,
     .help_text = "Undoes last edit operation.",
     .isEnabled = undoEnabled,
     .run = undoRun,
@@ -34,6 +36,8 @@ pub const undo: api.Command = .{
 
 pub const redo: api.Command = .{
     .names = &.{"redo"},
+    .category = .undo,
+    .kind = .edit,
     .help_text = "Redoes last edit operation.",
     .isEnabled = redoEnabled,
     .run = redoRun,

@@ -4,7 +4,8 @@
 //! `SubtitlesSelection` expression (`-t/--target`, default `selected`), as a
 //! single undo step, and selects the lines it changed. A second, smaller
 //! command (`plugin-line-count`) demonstrates read-only access to the events
-//! and the playhead through logging.
+//! and the playhead. Both return a structured result (`set_result`, ABI 2),
+//! which `bubblesub-cli` prints.
 //!
 //! The plugin speaks the C ABI described by `bubblesub_plugin.h`; in Zig the
 //! same declarations come from `abi.zig` (`@import("bubblesub_plugin")`, see
@@ -108,6 +109,12 @@ fn runSwap(host: *const abi.Host, cmd_ctx: ?*anyopaque) callconv(.c) c_int {
 
     logf(host, .info, "swapped text and notes in {d} subtitle(s)", .{changed});
     if (skipped != 0) logf(host, .warning, "{d} subtitle(s) could not be read or updated", .{skipped});
+
+    // The structured result `bubblesub-cli` prints: the changed lines,
+    // numbered from 1 like the subtitle grid.
+    const lines = arena.alloc(usize, changed) catch return fail(host, cmd_ctx, "out of memory");
+    for (lines, indexes[0..changed]) |*line, index| line.* = index + 1;
+    setResult(host, cmd_ctx, arena, .{ .swapped = lines, .skipped = skipped });
     return @backingInt(abi.RunResult.ok);
 }
 
@@ -130,7 +137,6 @@ const count_command: abi.Command = .{
 };
 
 fn runCount(host: *const abi.Host, cmd_ctx: ?*anyopaque) callconv(.c) c_int {
-    _ = cmd_ctx;
     const events = host.event_count(host.ctx);
     const selected = host.selection_count(host.ctx);
     const pts = host.current_pts(host.ctx);
@@ -154,6 +160,10 @@ fn runCount(host: *const abi.Host, cmd_ctx: ?*anyopaque) callconv(.c) c_int {
     } else {
         host.log(host.ctx, @backingInt(abi.LogLevel.debug), "audio selection: none");
     }
+
+    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena_state.deinit();
+    setResult(host, cmd_ctx, arena_state.allocator(), .{ .events = events, .selected = selected, .pts = pts });
     return @backingInt(abi.RunResult.ok);
 }
 
@@ -195,6 +205,13 @@ export fn bubblesub_plugin_abi_version() callconv(.c) u32 {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// Hands `value` to the host as the command's structured result (ABI 2).
+fn setResult(host: *const abi.Host, cmd_ctx: ?*anyopaque, arena: std.mem.Allocator, value: anytype) void {
+    const json = std.json.Stringify.valueAlloc(arena, value, .{}) catch return;
+    const text = arena.dupeSentinel(u8, json, 0) catch return;
+    _ = host.set_result(cmd_ctx, text.ptr);
+}
 
 /// Reports a `CommandError` with `message`.
 fn fail(host: *const abi.Host, cmd_ctx: ?*anyopaque, message: [*:0]const u8) c_int {

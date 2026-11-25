@@ -259,6 +259,55 @@ pub const TimeJumpResult = struct {
 /// absolute.
 pub const ShiftRequest = TimeJumpResult;
 
+/// Whether dialogs and prompts may be shown for the running command.
+pub const PromptPolicy = enum {
+    /// A person is at the GUI: prompts are shown.
+    interactive,
+    /// The command was sent by the CLI: prompts are refused and recorded in
+    /// `GuiApi.suppressed`, which the CLI reports as a missing argument.
+    non_interactive,
+};
+
+/// What `confirmUnsavedChanges` does when the document has unsaved changes.
+pub const UnsavedPolicy = enum {
+    /// Ask with a dialog (GUI) or proceed (no GUI implementation).
+    ask,
+    /// Refuse: the CLI default.
+    fail,
+    /// Save to the current path first.
+    save,
+    discard,
+};
+
+/// A value prompt a command wanted to show.
+pub const Prompt = enum {
+    open_file,
+    save_file,
+    /// `--unsaved save` on a document that has no file name yet.
+    save_unnamed,
+    time,
+    number,
+    shift,
+    move_position,
+};
+
+/// A dialog-only feature a command wanted to open.
+pub const Dialog = enum { file_properties, styles_manager, spell_check, search, search_and_replace };
+
+/// The first prompt or dialog refused under the non-interactive policy, or
+/// the unsaved changes a command was not allowed to lose.
+pub const Suppressed = union(enum) {
+    prompt: Prompt,
+    dialog: Dialog,
+    unsaved_changes,
+};
+
+/// Payload of `request_quit`.
+pub const QuitRequest = struct {
+    /// Unsaved changes were already dealt with; close without asking again.
+    confirmed: bool,
+};
+
 /// The GUI implementation: a context pointer and its vtable.
 pub const Impl = struct {
     ctx: *anyopaque,
@@ -333,9 +382,15 @@ pub const GuiApi = struct {
     last_directory: ?[]u8 = null,
 
     terminated: util.Signal(void) = .{},
-    request_quit: util.Signal(void) = .{},
+    request_quit: util.Signal(QuitRequest) = .{},
     request_begin_update: util.Signal(void) = .{},
     request_end_update: util.Signal(void) = .{},
+
+    /// See [`PromptPolicy`]; the CLI runner switches it for its commands.
+    policy: PromptPolicy = .interactive,
+    unsaved: UnsavedPolicy = .ask,
+    /// Set by the first refused prompt of the current command.
+    suppressed: ?Suppressed = null,
 
     pub fn init(self: *GuiApi, gpa: Allocator, log: *LogApi, subs: *SubtitlesApi, undo: *UndoApi) void {
         self.* = .{ .gpa = gpa, .log = log, .subs = subs, .undo = undo };
@@ -357,9 +412,18 @@ pub const GuiApi = struct {
     }
 
     /// Asks the application to exit (`quit`); the GUI closes the main window
-    /// in response to `request_quit`.
-    pub fn quit(self: *GuiApi) void {
-        self.request_quit.emit({});
+    /// and the headless session stops its loop in response to `request_quit`.
+    pub fn quit(self: *GuiApi, request: QuitRequest) void {
+        self.request_quit.emit(request);
+    }
+
+    /// Records the first refused prompt of the current command.
+    fn suppress(self: *GuiApi, what: Suppressed) void {
+        if (self.suppressed == null) self.suppressed = what;
+    }
+
+    fn interactive(self: *const GuiApi) bool {
+        return self.policy == .interactive;
     }
 
     /// Broadcasts that the main window is closing (`gui.terminated`).
@@ -402,6 +466,7 @@ pub const GuiApi = struct {
     // -- dialogs ------------------------------------------------------------
 
     /// Shows a modal message box; `null` without a GUI or when dismissed.
+    /// Without a person at the GUI the default button is the answer.
     pub fn messageBox(
         self: *GuiApi,
         title: []const u8,
@@ -409,6 +474,7 @@ pub const GuiApi = struct {
         buttons: []const MessageButton,
         default: MessageButton,
     ) ?MessageButton {
+        if (!self.interactive()) return default;
         const impl = self.impl orelse return null;
         return impl.vtable.messageBox(impl.ctx, title, text, buttons, default);
     }
@@ -421,6 +487,10 @@ pub const GuiApi = struct {
         filter: ?FileFilter,
         directory: ?[]const u8,
     ) ?[]u8 {
+        if (!self.interactive()) {
+            self.suppress(.{ .prompt = .open_file });
+            return null;
+        }
         const impl = self.impl orelse return null;
         return impl.vtable.openFile(impl.ctx, gpa, title, filter, directory);
     }
@@ -434,12 +504,20 @@ pub const GuiApi = struct {
         directory: ?[]const u8,
         file_name: ?[]const u8,
     ) ?[]u8 {
+        if (!self.interactive()) {
+            self.suppress(.{ .prompt = .save_file });
+            return null;
+        }
         const impl = self.impl orelse return null;
         return impl.vtable.saveFile(impl.ctx, gpa, title, filter, directory, file_name);
     }
 
     /// Shows the time jump dialog; `null` = canceled.
     pub fn askTime(self: *GuiApi, request: TimeJumpRequest) ?TimeJumpResult {
+        if (!self.interactive()) {
+            self.suppress(.{ .prompt = .time });
+            return null;
+        }
         const impl = self.impl orelse return null;
         return impl.vtable.askTime(impl.ctx, request);
     }
@@ -453,32 +531,45 @@ pub const GuiApi = struct {
         max: i64,
         value: i64,
     ) ?i64 {
+        if (!self.interactive()) {
+            self.suppress(.{ .prompt = .number });
+            return null;
+        }
         const impl = self.impl orelse return null;
         return impl.vtable.askNumber(impl.ctx, title, label, min, max, value);
     }
 
     /// Shows the file properties dialog (`cmd/file_properties.py`).
     pub fn showFileProperties(self: *GuiApi) !void {
+        if (!self.interactive()) return self.refuseDialog(.file_properties);
         const impl = self.impl orelse return error.GuiUnavailable;
         try impl.vtable.showFileProperties(impl.ctx);
     }
 
     /// Shows the styles manager (`cmd/styles_manager.py`).
     pub fn showStylesManager(self: *GuiApi) !void {
+        if (!self.interactive()) return self.refuseDialog(.styles_manager);
         const impl = self.impl orelse return error.GuiUnavailable;
         try impl.vtable.showStylesManager(impl.ctx);
     }
 
     /// Shows the spell check dialog (`cmd/spellcheck.py`).
     pub fn showSpellCheck(self: *GuiApi, language: []const u8) !void {
+        if (!self.interactive()) return self.refuseDialog(.spell_check);
         const impl = self.impl orelse return error.GuiUnavailable;
         try impl.vtable.showSpellCheck(impl.ctx, language);
     }
 
     /// Shows the search/replace dialog (`cmd/search.py`).
     pub fn showSearch(self: *GuiApi, replace: bool) !void {
+        if (!self.interactive()) return self.refuseDialog(if (replace) .search_and_replace else .search);
         const impl = self.impl orelse return error.GuiUnavailable;
         try impl.vtable.showSearch(impl.ctx, replace);
+    }
+
+    fn refuseDialog(self: *GuiApi, dialog: Dialog) error{GuiUnavailable} {
+        self.suppress(.{ .dialog = dialog });
+        return error.GuiUnavailable;
     }
 
     /// Whether a GUI implementation is installed (`set_main_window` ran).
@@ -494,12 +585,20 @@ pub const GuiApi = struct {
 
     /// `sub-shift` amount dialog; `null` = canceled.
     pub fn askShift(self: *GuiApi, gpa: Allocator) ?ShiftRequest {
+        if (!self.interactive()) {
+            self.suppress(.{ .prompt = .shift });
+            return null;
+        }
         const impl = self.impl orelse return null;
         return impl.vtable.askShift(impl.ctx, gpa);
     }
 
     /// `sub-move --gui` target line dialog; `null` = canceled.
     pub fn askMovePosition(self: *GuiApi, indexes: []const usize) ?usize {
+        if (!self.interactive()) {
+            self.suppress(.{ .prompt = .move_position });
+            return null;
+        }
         const impl = self.impl orelse return null;
         return impl.vtable.askMovePosition(impl.ctx, indexes);
     }
@@ -521,11 +620,35 @@ pub const GuiApi = struct {
     // -- application level --------------------------------------------------
 
     /// Asks the user to save unsaved changes before a destructive operation.
-    /// Returns whether it is okay to proceed (`confirm_unsaved_changes`).
+    /// Returns whether it is okay to proceed (`confirm_unsaved_changes`);
+    /// [`unsaved`] decides without asking.
     pub fn confirmUnsavedChanges(self: *GuiApi) !bool {
         if (!self.undo.needsSave()) return true;
+        switch (self.unsaved) {
+            .discard => return true,
+            .fail => {
+                self.suppress(.unsaved_changes);
+                return false;
+            },
+            .save => {
+                const path = self.subs.path orelse {
+                    // Saving a file that was never saved needs a path.
+                    self.suppress(.{ .prompt = .save_unnamed });
+                    return false;
+                };
+                // `saveAss` replaces `subs.path`, which frees `path`.
+                const owned = try self.gpa.dupe(u8, path);
+                defer self.gpa.free(owned);
+                try self.subs.saveAss(owned, true);
+                return true;
+            },
+            .ask => {},
+        }
+        if (!self.interactive()) {
+            self.suppress(.unsaved_changes);
+            return false;
+        }
         if (self.impl == null) return true; // GUI was not created yet
-
         const doc_path = self.subs.path;
         const doc_name = if (doc_path) |path| std.fs.path.basename(path) else "Untitled";
 

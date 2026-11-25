@@ -46,6 +46,9 @@ pub const video_stream = @import("video_stream.zig");
 pub const Api = api.Api;
 pub const InitOptions = api.InitOptions;
 pub const CliArgs = api.CliArgs;
+pub const SessionMode = api.SessionMode;
+pub const SessionInfo = api.SessionInfo;
+pub const SpellSession = @import("spell_session.zig").SpellSession;
 
 pub const LogApi = log.LogApi;
 pub const LogLevel = log.LogLevel;
@@ -90,6 +93,17 @@ pub const Context = cmd.Context;
 pub const ParsedArgs = cmd.ParsedArgs;
 pub const Invocation = cmd.Invocation;
 pub const Value = cmd.Value;
+pub const ValueType = cmd.ValueType;
+pub const Category = cmd.Category;
+pub const Kind = cmd.Kind;
+pub const Example = cmd.Example;
+pub const TimeFormat = cmd.TimeFormat;
+pub const Status = cmd.Status;
+pub const Outcome = cmd.Outcome;
+pub const InvocationOrigin = cmd.InvocationOrigin;
+pub const RunOptions = cmd.RunOptions;
+pub const ParseFailure = cmd.ParseFailure;
+pub const writeTimeValue = cmd.writeTimeValue;
 
 // Errors of the command layer (`api.CommandCanceled`, …).
 pub const CommandError = cmd.CommandError;

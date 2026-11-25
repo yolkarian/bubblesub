@@ -67,12 +67,128 @@ pub const ArgSpec = struct {
     help: []const u8 = "",
     /// Index into `Command.groups` for mutually exclusive arguments.
     group: ?u8 = null,
+    /// What the value means; documentation and the CLI schema only (argparse
+    /// stores every value as a string either way).
+    value_type: ValueType = .auto,
+
+    /// `value_type` with `.auto` resolved: flag actions are `bool`, arguments
+    /// with `choices` are `choice`, everything else is a `string`.
+    pub fn resolvedType(self: *const ArgSpec) ValueType {
+        if (self.value_type != .auto) return self.value_type;
+        if (self.action != .store) return .bool;
+        if (self.choices.len > 0) return .choice;
+        return .string;
+    }
+};
+
+/// Meaning of an argument value (see `ArgSpec.value_type`).
+pub const ValueType = enum {
+    /// Derived from the action and the choices (`ArgSpec.resolvedType`).
+    auto,
+    string,
+    int,
+    float,
+    bool,
+    choice,
+    /// Subtitle selection: `all`, `selected`, `3`, `1,4`, `2..5`, …
+    selection,
+    /// Time expression: `1500ms`, `1:23.4`, `+500ms`, `cf`, `s3.e`, …
+    time,
+    path,
+    /// Arithmetic expression; `{}` stands for the current value.
+    expr,
+    /// ASS color `&HAABBGGRR` or `#RRGGBB[AA]`.
+    color,
+
+    pub fn name(self: ValueType) []const u8 {
+        return @tagName(self);
+    }
 };
 
 /// A mutually exclusive group (`parser.add_mutually_exclusive_group`).
 pub const ArgGroup = struct {
     /// `required=True`: one of the members must be given.
     required: bool = false,
+};
+
+/// Where a command is listed in `help`, the CLI reference and the skill.
+pub const Category = enum {
+    file,
+    edit,
+    select,
+    undo,
+    style,
+    info,
+    search,
+    spell,
+    media,
+    playback,
+    audio_view,
+    video_view,
+    @"export",
+    query,
+    gui,
+    app,
+    /// Commands registered by user plugins.
+    plugin,
+
+    pub fn name(self: Category) []const u8 {
+        return switch (self) {
+            .audio_view => "audio-view",
+            .video_view => "video-view",
+            else => @tagName(self),
+        };
+    }
+
+    /// Section title in the generated documentation.
+    pub fn title(self: Category) []const u8 {
+        return switch (self) {
+            .file => "Files",
+            .edit => "Editing subtitles",
+            .select => "Selection and clipboard",
+            .undo => "Undo",
+            .style => "Styles",
+            .info => "Script info",
+            .search => "Search and replace",
+            .spell => "Spell checking",
+            .media => "Video and audio streams",
+            .playback => "Playback",
+            .audio_view => "Spectrogram view",
+            .video_view => "Video view",
+            .@"export" => "Rendering and export",
+            .query => "Queries",
+            .gui => "GUI layout",
+            .app => "Application",
+            .plugin => "Plugin commands",
+        };
+    }
+};
+
+/// What a command touches. The CLI reports document changes for every kind
+/// but `query`; the generated documentation groups and explains by kind.
+pub const Kind = enum {
+    /// Reads state only.
+    query,
+    /// Changes the document: events, styles or script info.
+    edit,
+    /// Changes session state: selection, playback, views, streams, clipboard.
+    state,
+    /// GUI presentation only: layout, focus, theme.
+    presentation,
+    /// Opens a dialog; the CLI offers non-interactive commands instead.
+    interactive,
+    /// Application level: quitting, reloading commands.
+    app,
+
+    pub fn name(self: Kind) []const u8 {
+        return @tagName(self);
+    }
+};
+
+/// A sample invocation shown by `help` and the generated skill.
+pub const Example = struct {
+    cmdline: []const u8,
+    help: []const u8,
 };
 
 /// One command (port of `BaseCommand` plus its parser declaration).
@@ -87,6 +203,12 @@ pub const Command = struct {
     silent: bool = false,
     args: []const ArgSpec = &.{},
     groups: []const ArgGroup = &.{},
+    /// Built-in commands always set a category; `plugin` is what user
+    /// commands get.
+    category: Category = .plugin,
+    /// Plugin commands are assumed to edit the document.
+    kind: Kind = .edit,
+    examples: []const Example = &.{},
     /// `is_enabled` property; `null` means always enabled.
     isEnabled: ?*const fn (ctx: *Context) bool = null,
     /// `run()`; returning `error.CommandCanceled` / `error.CommandUnavailable`
@@ -209,6 +331,10 @@ pub const Context = struct {
     args: ?*const ParsedArgs = null,
     /// Message for `CommandError` / `CommandUnavailable` (arena memory).
     message: []const u8 = "",
+    /// Structured output of the run, created by the first [`out`] call.
+    result: ?*Result = null,
+    /// How [`writeTime`] renders times (`--time` of the CLI).
+    time_format: TimeFormat = .ms,
 
     /// String argument value, like `self.args.<dest>` for string arguments.
     pub fn str(self: *const Context, dest: []const u8) ?[]const u8 {
@@ -251,6 +377,105 @@ pub const Context = struct {
     pub fn messageOr(self: *const Context, default: []const u8) []const u8 {
         return if (self.message.len > 0) self.message else default;
     }
+
+    /// The structured result: a JSON object the command adds fields to, e.g.
+    /// `const js = try ctx.out(); try js.objectField("path"); try js.write(path);`.
+    /// The CLI returns it as `result`; the console shows it for queries.
+    pub fn out(self: *Context) (Allocator.Error || Io.Writer.Error)!*std.json.Stringify {
+        if (self.result == null) self.result = try Result.create(self.arena);
+        return self.result.?.stringify();
+    }
+
+    /// Writes `pts` in the run's [`time_format`].
+    pub fn writeTime(self: *const Context, js: *std.json.Stringify, pts: i64) Io.Writer.Error!void {
+        return writeTimeValue(js, self.time_format, pts);
+    }
+};
+
+/// Writes `pts` as milliseconds (an integer) or as `HH:MM:SS.mmm`.
+pub fn writeTimeValue(js: *std.json.Stringify, format: TimeFormat, pts: i64) Io.Writer.Error!void {
+    switch (format) {
+        .ms => try js.write(pts),
+        .clock => {
+            var buffer: [64]u8 = undefined;
+            var w: Io.Writer = .fixed(&buffer);
+            util.time.msToStr(&w, pts) catch unreachable; // fits in the buffer
+            try js.write(w.buffered());
+        },
+    }
+}
+
+/// How results render times: integer milliseconds or `HH:MM:SS.mmm`.
+pub const TimeFormat = enum { ms, clock };
+
+/// The JSON object a command writes its structured output into
+/// ([`Context.out`]). Lives in the per-run arena.
+pub const Result = struct {
+    aw: Io.Writer.Allocating,
+    js: std.json.Stringify,
+    started: bool = false,
+
+    fn create(arena: Allocator) Allocator.Error!*Result {
+        const self = try arena.create(Result);
+        self.* = .{ .aw = .init(arena), .js = undefined };
+        self.js = .{ .writer = &self.aw.writer };
+        return self;
+    }
+
+    fn stringify(self: *Result) Io.Writer.Error!*std.json.Stringify {
+        if (!self.started) {
+            self.started = true;
+            try self.js.beginObject();
+        }
+        return &self.js;
+    }
+
+    /// Closes the object; `null` when the command wrote nothing.
+    fn finish(self: *Result) Io.Writer.Error!?[]const u8 {
+        if (!self.started) return null;
+        try self.js.endObject();
+        return self.aw.written();
+    }
+};
+
+/// How a run ended ([`CommandApi.runInvocationOutcome`]).
+pub const Status = enum {
+    ok,
+    /// `is_enabled` returned false.
+    disabled,
+    canceled,
+    unavailable,
+    command_error,
+    /// Any other error; `Outcome.error_name` names it.
+    failed,
+};
+
+pub const Outcome = struct {
+    status: Status,
+    /// User-facing message (memory of the run's arena).
+    message: []const u8 = "",
+    error_name: []const u8 = "",
+    /// The JSON object written through [`Context.out`], if any.
+    result: ?[]const u8 = null,
+};
+
+/// Who asked for a run; CLI runs are echoed with a `[cli]` prefix.
+pub const InvocationOrigin = enum { gui, cli };
+
+pub const RunOptions = struct {
+    /// The command's per-run arena; the outcome's strings live there too.
+    arena: Allocator,
+    origin: InvocationOrigin = .gui,
+    time_format: TimeFormat = .ms,
+};
+
+/// Why [`CommandApi.parseArgv`] failed.
+pub const ParseFailure = struct {
+    kind: enum { not_found, bad_invocation } = .bad_invocation,
+    /// argparse's message without the `prog: error:` prefix.
+    message: []const u8 = "",
+    /// The command's `format_usage` text (empty when it was not found).
+    usage: []const u8 = "",
 };
 
 /// Hook run by `CommandApi.reloadCommands` after the registry is emptied and
@@ -584,6 +809,53 @@ pub const CommandApi = struct {
         if (invocations.len > 0) self.gpa.free(invocations);
     }
 
+    /// Parses one command given as separate tokens: the argv of the CLI, with
+    /// no quoting or `;` processing. On failure `failure` explains why (its
+    /// strings live in `arena`); the invocation is freed with
+    /// [`freeInvocation`].
+    pub fn parseArgv(
+        self: *CommandApi,
+        arena: Allocator,
+        tokens: []const []const u8,
+        failure: *ParseFailure,
+    ) ParseError!Invocation {
+        if (tokens.len == 0) {
+            failure.* = .{ .kind = .not_found, .message = "no command given" };
+            return error.CommandNotFound;
+        }
+        const cmd = self.get(tokens[0]) orelse {
+            failure.* = .{
+                .kind = .not_found,
+                .message = try std.fmt.allocPrint(arena, "no command named \"{s}\"", .{tokens[0]}),
+            };
+            return error.CommandNotFound;
+        };
+        switch (try parseCommandArgs(self.gpa, arena, cmd, tokens[1..])) {
+            .bad => |inner| {
+                failure.* = .{
+                    .message = try arena.dupe(u8, inner),
+                    .usage = try usageAllocTop(arena, cmd),
+                };
+                return error.BadInvocation;
+            },
+            .ok => |parsed| {
+                var args = parsed;
+                errdefer args.deinit();
+                return .{
+                    .command = cmd,
+                    .args = args,
+                    .invocation = try joinQuoted(self.gpa, tokens),
+                };
+            },
+        }
+    }
+
+    /// Frees one invocation of [`parseArgv`].
+    pub fn freeInvocation(self: *CommandApi, invocation: *Invocation) void {
+        invocation.args.deinit();
+        self.gpa.free(invocation.invocation);
+    }
+
     /// Message of the last `parseCmdline` failure ("" when the last parse
     /// succeeded).
     pub fn lastMessage(self: *const CommandApi) []const u8 {
@@ -623,68 +895,96 @@ pub const CommandApi = struct {
     }
 
     /// Runs one invocation synchronously with the full runner semantics.
-    /// Returns whether the command ran without problems.
+    /// Returns whether the command ran without problems. The structured
+    /// result of a query is logged, which is how the console shows it.
     pub fn runInvocation(self: *CommandApi, invocation: *Invocation) bool {
-        const cmd = invocation.command;
-        if (!cmd.silent) self.log.commandEcho("{s}", .{invocation.invocation});
-
-        const start_time = Io.Timestamp.now(self.io, .real);
-
         var arena_state = std.heap.ArenaAllocator.init(self.gpa);
         defer arena_state.deinit();
+        const outcome = self.runInvocationOutcome(invocation, .{ .arena = arena_state.allocator() });
+        if (outcome.result) |json| {
+            const cmd = invocation.command;
+            if (cmd.kind == .query and !cmd.silent) self.log.info("{s}", .{json});
+        }
+        return outcome.status == .ok;
+    }
 
+    /// Runs one invocation and reports how it went: the echo, the enabled
+    /// check, the error classification and the logging of [`runInvocation`],
+    /// plus the structured result. `opts.arena` is the command's per-run
+    /// arena; the outcome's strings live there.
+    pub fn runInvocationOutcome(self: *CommandApi, invocation: *Invocation, opts: RunOptions) Outcome {
+        const cmd = invocation.command;
+        if (!cmd.silent) switch (opts.origin) {
+            .gui => self.log.commandEcho("{s}", .{invocation.invocation}),
+            .cli => self.log.commandEcho("[cli] {s}", .{invocation.invocation}),
+        };
+
+        const start_time = Io.Timestamp.now(self.io, .real);
         var ctx: Context = .{
             .api = self.api,
             .command = cmd,
             .invocation = invocation.invocation,
-            .arena = arena_state.allocator(),
+            .arena = opts.arena,
             .args = &invocation.args,
+            .time_format = opts.time_format,
         };
+        const outcome = self.execute(&ctx);
 
-        const succeeded = self.execute(&ctx);
-
-        if (succeeded and !cmd.silent) {
+        if (outcome.status == .ok and !cmd.silent) {
             const took_ns = start_time.durationTo(Io.Timestamp.now(self.io, .real)).nanoseconds;
             const took = @as(f64, @floatFromInt(took_ns)) / @as(f64, std.time.ns_per_s);
             self.log.debug("{s}: took {d:.4} s", .{ invocation.invocation, took });
         }
-        return succeeded;
+        return outcome;
     }
 
-    /// Port of `run_async`'s body: echo, enabled check, error classification
-    /// and logging.
-    fn execute(self: *CommandApi, ctx: *Context) bool {
+    /// Port of `run_async`'s body: enabled check, error classification and
+    /// logging.
+    fn execute(self: *CommandApi, ctx: *Context) Outcome {
         const cmd = ctx.command;
 
         if (cmd.isEnabled) |is_enabled| {
             if (!is_enabled(ctx)) {
-                ctx.setMessage("{s}", .{MSG_UNAVAILABLE});
-                if (!cmd.silent) self.log.warn("{s}", .{ctx.messageOr(MSG_UNAVAILABLE)});
-                return false;
+                const message = ctx.messageOr(MSG_UNAVAILABLE);
+                if (!cmd.silent) self.log.warn("{s}", .{message});
+                return .{ .status = .disabled, .message = message };
             }
         }
 
-        cmd.run(ctx) catch |err| {
-            switch (err) {
-                error.CommandCanceled => {
-                    if (!cmd.silent) self.log.warn("{s}", .{ctx.messageOr(MSG_CANCELED)});
-                },
-                error.CommandUnavailable, error.ResourceUnavailable => {
-                    if (!cmd.silent) self.log.warn("{s}", .{ctx.messageOr(MSG_UNAVAILABLE)});
-                },
-                error.CommandError => {
-                    self.log.err("problem running {s}:", .{ctx.invocation});
-                    self.log.err("{s}", .{ctx.messageOr("command error")});
-                },
-                else => {
-                    self.log.err("problem running {s}:", .{ctx.invocation});
-                    self.log.err("{s}", .{@errorName(err)});
-                },
-            }
-            return false;
+        cmd.run(ctx) catch |err| switch (err) {
+            error.CommandCanceled => {
+                const message = ctx.messageOr(MSG_CANCELED);
+                if (!cmd.silent) self.log.warn("{s}", .{message});
+                return .{ .status = .canceled, .message = message };
+            },
+            error.CommandUnavailable, error.ResourceUnavailable => {
+                const message = ctx.messageOr(MSG_UNAVAILABLE);
+                if (!cmd.silent) self.log.warn("{s}", .{message});
+                return .{ .status = .unavailable, .message = message };
+            },
+            error.GuiUnavailable => {
+                // A dialog nobody can answer: a headless session, or a CLI
+                // request without `--interactive`. Not a fault of the
+                // command; the CLI reports it as `interactive_only`.
+                const message = ctx.messageOr("this command needs the GUI");
+                if (!cmd.silent) self.log.warn("{s}", .{message});
+                return .{ .status = .unavailable, .message = message, .error_name = "GuiUnavailable" };
+            },
+            error.CommandError => {
+                const message = ctx.messageOr("command error");
+                self.log.err("problem running {s}:", .{ctx.invocation});
+                self.log.err("{s}", .{message});
+                return .{ .status = .command_error, .message = message };
+            },
+            else => {
+                self.log.err("problem running {s}:", .{ctx.invocation});
+                self.log.err("{s}", .{@errorName(err)});
+                return .{ .status = .failed, .message = @errorName(err), .error_name = @errorName(err) };
+            },
         };
 
-        return true;
+        const result = if (ctx.result) |r| r.finish() catch null else null;
+        return .{ .status = .ok, .result = result };
     }
 
     /// Parses `cmdline` now (reporting errors through the log) and runs every
@@ -790,6 +1090,28 @@ fn primaryName(cmd: *const Command) []const u8 {
 
 fn commandLessThan(_: void, lhs: *const Command, rhs: *const Command) bool {
     return std.mem.lessThan(u8, primaryName(lhs), primaryName(rhs));
+}
+
+/// The tokens joined with spaces, quoting the ones `splitInvocation` would
+/// otherwise split or strip (whitespace, `;`, quotes, empty tokens), so the
+/// echo of a CLI invocation can be pasted into the console.
+fn joinQuoted(gpa: Allocator, tokens: []const []const u8) Allocator.Error![]u8 {
+    var aw: Io.Writer.Allocating = .init(gpa);
+    errdefer aw.deinit();
+    for (tokens, 0..) |token, i| {
+        if (i > 0) aw.writer.writeByte(' ') catch return error.OutOfMemory;
+        const needs_quotes = token.len == 0 or
+            std.mem.findAny(u8, token, " \t;'\"") != null;
+        if (!needs_quotes) {
+            aw.writer.writeAll(token) catch return error.OutOfMemory;
+            continue;
+        }
+        // A quote character opens a literal run up to the same character, so
+        // a token that contains single quotes is wrapped in double ones.
+        const quote: u8 = if (std.mem.findScalar(u8, token, '\'') != null) '"' else '\'';
+        aw.writer.print("{c}{s}{c}", .{ quote, token, quote }) catch return error.OutOfMemory;
+    }
+    return aw.toOwnedSlice();
 }
 
 /// Display name of an action, as used by argparse error messages

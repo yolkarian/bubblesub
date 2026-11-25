@@ -30,10 +30,13 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const seek: api.Command = .{
     .names = &.{"seek"},
+    .category = .playback,
+    .kind = .state,
     .help_text = "Changes the video playback position to desired place.",
     .args = &.{
         .{
             .dest = "pos",
+            .value_type = .time,
             .flags = &.{ "-p", "--pos" },
             .required = true,
             .help = "where to seek",

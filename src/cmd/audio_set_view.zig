@@ -40,15 +40,19 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const audio_set_view: api.Command = .{
     .names = &.{ "audio-set-view", "spectrogram-set-view" },
+    .category = .audio_view,
+    .kind = .state,
     .help_text = "Sets the spectrogram viewport.",
     .args = &.{
         .{
             .dest = "start",
+            .value_type = .time,
             .flags = &.{ "-s", "--start" },
             .help = "new start of the viewport",
         },
         .{
             .dest = "end",
+            .value_type = .time,
             .flags = &.{ "-e", "--end" },
             .help = "new end of the viewport",
         },

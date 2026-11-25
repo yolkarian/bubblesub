@@ -6,6 +6,7 @@ const std = @import("std");
 pub const Signal = @import("signal.zig").Signal;
 pub const Dispatcher = @import("dispatcher.zig").Dispatcher;
 pub const QueueDispatcher = @import("dispatcher.zig").QueueDispatcher;
+pub const main_loop = @import("main_loop.zig");
 
 pub const time = @import("time.zig");
 pub const expr = @import("expr.zig");
@@ -37,6 +38,7 @@ test {
     std.testing.refAllDecls(@This());
     _ = @import("signal.zig");
     _ = @import("dispatcher.zig");
+    _ = @import("main_loop.zig");
     _ = @import("time.zig");
     _ = @import("expr.zig");
     _ = @import("ranges.zig");

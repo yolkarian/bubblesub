@@ -303,6 +303,77 @@ video_checks() {
     check "$name: clean shutdown (exit $exit_status)" "[ \"$exit_status\" = 0 ]"
 }
 
+# ---------------------------------------------------------------- bubblesub-cli
+
+cli=/bundle/bubblesub-cli
+
+# cli_headless_checks: a headless session that bubblesub-cli starts on the demo
+# file with its video. Needs no display, so it runs on every host.
+cli_headless_checks() {
+    echo
+    echo "== bubblesub-cli: headless session =="
+    check "bubblesub-cli is a static executable" "[ -x $cli ] && ldd $cli 2>&1 | grep -q 'not a dynamic executable'"
+    $cli version > /tmp/cli-version.json 2>&1
+    check "version answers" "grep -q '\"protocol\":1' /tmp/cli-version.json"
+    $cli skill > /tmp/cli-skill.md 2>&1
+    check "the skill it prints is the shipped SKILL.md" \
+        "cmp -s /tmp/cli-skill.md /bundle/share/bubblesub/skill/bubblesub-cli/SKILL.md"
+
+    env XDG_CONFIG_HOME=/tmp/cfg-cli XDG_CACHE_HOME=/tmp/cache-cli \
+        $cli start --name verify /data/demo-video.ass > /tmp/cli-start.json 2>&1
+    check "start opens a headless session" "grep -q '\"ok\":true' /tmp/cli-start.json"
+    $cli -S verify --timeout 60 wait media-ready > /tmp/cli-media.json 2>&1
+    check "the session loads the video and the audio" "grep -q '\"video\":\"ready\",\"audio\":\"ready\"' /tmp/cli-media.json"
+    $cli -S verify sub-list --fields index,text > /tmp/cli-list.json 2>&1
+    check "sub-list returns the three lines" "grep -q '\"total\":3' /tmp/cli-list.json"
+    $cli -S verify sub-set -t 2 --text 'Edited by bubblesub-cli' > /tmp/cli-set.json 2>&1
+    check "sub-set changes line 2" "grep -q '\"modified\":\\[2\\]' /tmp/cli-set.json"
+    $cli -S verify save-screenshot --pts 2000 -i -p /tmp/cli-shot.png > /tmp/cli-shot.json 2>&1
+    check "save-screenshot writes a 640x360 frame" "grep -q '\"width\":640' /tmp/cli-shot.json && [ -s /tmp/cli-shot.png ]"
+    $cli -S verify audio-levels --from 0 --to 2000 --step 1000 > /tmp/cli-levels.json 2>&1
+    check "audio-levels hears the test tone" "grep -q '\"rms\":-[0-9]' /tmp/cli-levels.json && ! grep -q '\"rms\":-100' /tmp/cli-levels.json"
+    $cli -S verify save-as -p /tmp/cli-out.ass > /tmp/cli-save.json 2>&1
+    check "save-as writes the edit" "grep -q 'Edited by bubblesub-cli' /tmp/cli-out.ass"
+    $cli -S verify stop > /tmp/cli-stop.json 2>&1
+    stop_status=$?
+    check "stop quits the session (exit $stop_status)" "[ $stop_status -eq 0 ]"
+    $cli sessions > /tmp/cli-sessions.json 2>&1
+    check "no session is left behind" "grep -q '\"sessions\":\\[\\]' /tmp/cli-sessions.json"
+}
+
+# row_pixels BEFORE AFTER Y: changed pixels of the text column of the grid row
+# at height Y (the rows of demo.ass on the dark theme are at 544, 578, 612).
+row_pixels() {
+    convert "$1" -crop "500x24+470+$(($3 - 12))" +repage /tmp/row-a.png
+    convert "$2" -crop "500x24+470+$(($3 - 12))" +repage /tmp/row-b.png
+    compare -metric AE -fuzz 2% /tmp/row-a.png /tmp/row-b.png null: 2>&1 | awk '{ print int($1) }'
+}
+
+# cli_gui_checks: the GUI serves bubblesub-cli; an edit shows up in the grid
+# at once, and the session goes away with the editor.
+cli_gui_checks() {
+    echo
+    echo "== bubblesub-cli: the running GUI =="
+    editor_start cli-gui dark "" /data/demo.ass
+    i=0
+    while ! $cli sessions 2>/dev/null | grep -q '"name":"gui"' && [ $i -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+    check "the GUI registers the session gui" "$cli sessions | grep -q '\"name\":\"gui\"'"
+    screenshot /data/cli-gui-before.png
+    $cli -S gui sub-set -t 1 --text 'LIVE FROM BUBBLESUB-CLI' > /tmp/cli-gui-set.json 2>&1
+    sleep 1.5
+    screenshot /data/cli-gui-after.png
+    check "sub-set reaches the GUI" "grep -q '\"ok\":true' /tmp/cli-gui-set.json"
+    edited=$(row_pixels /data/cli-gui-before.png /data/cli-gui-after.png 544)
+    untouched=$(row_pixels /data/cli-gui-before.png /data/cli-gui-after.png 612)
+    check "the grid shows the edit at once ($edited px changed in line 1, $untouched in line 3)" \
+        "gt $edited 200 && lt $untouched 50"
+    $cli -S gui manage-styles > /tmp/cli-gui-dialog.json 2>&1
+    check "a dialog command asks for --interactive" "grep -q '\"code\":\"interactive_only\"' /tmp/cli-gui-dialog.json"
+    editor_stop
+    check "cli-gui: clean shutdown (exit $exit_status)" "[ \"$exit_status\" = 0 ]"
+    check "the session is gone with the editor" "! $cli sessions | grep -q '\"name\":\"gui\"'"
+}
+
 finish() {
     echo
     if [ $fail -eq 0 ]; then echo "RESULT: all checks passed"; else echo "RESULT: FAILURES"; fi

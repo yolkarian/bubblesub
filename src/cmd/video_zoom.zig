@@ -15,9 +15,12 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const video_zoom: api.Command = .{
     .names = &.{"video-zoom"},
+    .category = .video_view,
+    .kind = .state,
     .help_text = "Zooms the video in or out by the specified factor.",
     .args = &.{.{
         .dest = "expression",
+        .value_type = .expr,
         .help = "expression to calculate new zoom",
     }},
     .isEnabled = isEnabled,

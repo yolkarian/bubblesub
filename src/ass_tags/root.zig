@@ -27,6 +27,7 @@ pub const errors = @import("errors.zig");
 pub const io = @import("io.zig");
 pub const numbers = @import("numbers.zig");
 pub const text = @import("text.zig");
+pub const transform = @import("transform.zig");
 
 pub const Meta = ass_struct.Meta;
 pub const Item = ass_struct.Item;
@@ -63,6 +64,7 @@ pub const freeDrawCommands = ass_struct.freeDrawPath;
 test {
     std.testing.refAllDecls(@This());
     _ = @import("ass_parser.zig");
+    _ = @import("transform.zig");
     _ = @import("ass_composer.zig");
     _ = @import("ass_struct.zig");
     _ = @import("draw_parser.zig");

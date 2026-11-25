@@ -123,6 +123,9 @@ pub const UndoApi = struct {
     saved_state: ?UndoState = null,
     /// While set, `push` is a no-op (used by `undo`/`redo` themselves).
     ignore: bool = false,
+    /// While positive, `push` is a no-op too: a CLI batch records one undo
+    /// step for all its commands, a dry run none at all.
+    suppress_depth: u32 = 0,
     /// Message of the last error, for the command runner.
     message: []const u8 = "",
 
@@ -231,7 +234,7 @@ pub const UndoApi = struct {
     /// Discards any redo information and pushes the current state onto the
     /// stack; returns whether anything changed (`push`).
     pub fn push(self: *UndoApi) bool {
-        if (self.ignore) return false;
+        if (self.ignore or self.suppress_depth > 0) return false;
 
         var current = self.makeState() catch return false;
         errdefer current.deinit();
@@ -295,6 +298,16 @@ pub const UndoApi = struct {
     /// Number of states on the stack (tests, diagnostics).
     pub fn depth(self: *const UndoApi) usize {
         return self.stack.items.len;
+    }
+
+    /// Makes `push` a no-op until the matching [`resumePushes`].
+    pub fn suppressPushes(self: *UndoApi) void {
+        self.suppress_depth += 1;
+    }
+
+    pub fn resumePushes(self: *UndoApi) void {
+        std.debug.assert(self.suppress_depth > 0);
+        self.suppress_depth -= 1;
     }
 };
 

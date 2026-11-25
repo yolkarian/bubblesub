@@ -14,6 +14,8 @@ fn isEnabled(ctx: *api.Context) bool {
 
 pub const noop: api.Command = .{
     .names = &.{"noop"},
+    .category = .app,
+    .kind = .query,
     .help_text = "Does nothing.",
     .silent = true,
     .isEnabled = isEnabled,

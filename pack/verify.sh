@@ -13,6 +13,7 @@ HOST_KIND=${HOST_KIND:-bare}
 bundle_checks
 host_checks
 command_line_checks
+cli_headless_checks
 
 Xvfb :99 -screen 0 1600x1000x24 -ac +extension GLX > /tmp/xvfb.log 2>&1 &
 xvfb=$!
@@ -66,6 +67,8 @@ if [ -f /data/sample.mkv ]; then
 else
     echo "SKIP  no /data/sample.mkv"
 fi
+
+cli_gui_checks
 
 kill $xvfb 2>/dev/null
 finish

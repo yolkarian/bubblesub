@@ -431,6 +431,33 @@ test "the C plugin exercises the whole host API without corrupting state" {
     try expectContains(text, "a plugin logged a message with an unknown level 99");
 }
 
+test "a plugin command returns a structured result (ABI 2)" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.fill(&.{ "alpha", "beta" });
+    try f.installCPlugin();
+    f.host.?.reload();
+    f.sink.clear();
+
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var failure: api.ParseFailure = .{};
+    var invocation = try f.api.cmd.parseArgv(arena, &.{"c-test-report"}, &failure);
+    defer f.api.cmd.freeInvocation(&invocation);
+    const outcome = f.api.cmd.runInvocationOutcome(&invocation, .{ .arena = arena, .origin = .cli });
+    try testing.expectEqual(api.Status.ok, outcome.status);
+    const result = try std.json.parseFromSliceLeaky(std.json.Value, arena, outcome.result.?, .{});
+    try testing.expectEqual(@as(i64, 2), result.object.get("events").?.integer);
+    try testing.expectEqual(@as(i64, 0), result.object.get("selected").?.integer);
+    // The array was refused, and nothing else went wrong.
+    const text = try f.logText();
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.find(u8, text, "set_result") == null);
+}
+
 test "the C plugin's error paths are classified like the Python ones" {
     var f: Fixture = undefined;
     try f.init();

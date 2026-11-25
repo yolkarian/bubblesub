@@ -27,16 +27,20 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const play_region: api.Command = .{
     .names = &.{"play-region"},
+    .category = .playback,
+    .kind = .state,
     .help_text = "Seeks to region start and plays audio/video until region end.",
     .args = &.{
         .{
             .dest = "start",
+            .value_type = .time,
             .flags = &.{ "-s", "--start" },
             .default = "cf",
             .help = "start of region to play",
         },
         .{
             .dest = "end",
+            .value_type = .time,
             .flags = &.{ "-e", "--end" },
             .help = "end of region to play",
         },

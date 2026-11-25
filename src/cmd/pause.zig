@@ -17,6 +17,8 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const pause: api.Command = .{
     .names = &.{"pause"},
+    .category = .playback,
+    .kind = .state,
     .help_text = "Pauses or unpauses the video playback.",
     .args = &.{
         .{

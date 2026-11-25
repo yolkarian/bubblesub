@@ -360,14 +360,11 @@ fn searchRepeatEnabled(ctx: *api.Context) bool {
 }
 
 /// `SearchRepeat.run`: like the Python command it reports a failed repeat in a
-/// message box (`show_notice`), and only logs when there is no GUI to show the
-/// notice with (headless command runs and tests).
+/// message box (`show_notice`). Without a GUI (a headless session) the same
+/// search runs over the lines and moves the selection.
 fn searchRepeatRun(ctx: *api.Context) anyerror!void {
     const found = ctx.api.gui.searchRepeat(ctx.flag("reverse")) catch |err| switch (err) {
-        error.GuiUnavailable => {
-            ctx.api.log.info("no occurences found.", .{});
-            return;
-        },
+        error.GuiUnavailable => return searchRepeatWithoutGui(ctx),
         else => return err,
     };
     if (found) return;
@@ -379,20 +376,51 @@ fn searchRepeatRun(ctx: *api.Context) anyerror!void {
     }
 }
 
+/// `search-repeat` of a session without a window: the last search of the
+/// search options (text, case, regex and field), from the selected line on;
+/// the result is the line found and the match in it.
+fn searchRepeatWithoutGui(ctx: *api.Context) anyerror!void {
+    const options = try Options.load(ctx.api, ctx.arena);
+    const text = options.lastText() orelse return ctx.unavailable("there is no search to repeat", .{});
+    var diag: search_regex.Diagnostic = .{};
+    var regex = createSearchRegex(text, options.case_sensitive, options.use_regexes, &diag) catch |err| switch (err) {
+        error.BadPattern => return ctx.fail("bad pattern: {s}", .{diag.text}),
+        error.OutOfMemory => return error.OutOfMemory,
+    };
+    defer regex.deinit();
+    const result = try find(ctx.api, options.mode, &regex, ctx.flag("reverse"), .{ .start = 0, .end = 0 }, ctx.arena) orelse {
+        ctx.api.log.info("no occurences found.", .{});
+        return ctx.unavailable("no occurences found", .{});
+    };
+    try ctx.api.subs.setSelectedIndexes(&.{result.index});
+    const subject = try subjectText(ctx.arena, options.mode, ctx.api.subs.events().get(result.index));
+    const js = try ctx.out();
+    try js.objectField("index");
+    try js.write(result.index + 1);
+    try js.objectField("match");
+    try js.write(subject[result.match.start..result.match.end]);
+}
+
 pub const search: api.Command = .{
     .names = &.{"search"},
+    .category = .search,
+    .kind = .interactive,
     .help_text = "Opens up the search dialog.",
     .run = runSearch,
 };
 
 pub const search_and_replace: api.Command = .{
     .names = &.{"search-and-replace"},
+    .category = .search,
+    .kind = .interactive,
     .help_text = "Opens up the search and replace dialog.",
     .run = runSearchAndReplace,
 };
 
 pub const search_repeat: api.Command = .{
     .names = &.{ "search-repeat", "search-again" },
+    .category = .search,
+    .kind = .state,
     .help_text = "Repeats last search operation.",
     .args = &.{
         .{

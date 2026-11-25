@@ -121,6 +121,8 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const file_properties: api.Command = .{
     .names = &.{"file-properties"},
+    .category = .info,
+    .kind = .interactive,
     .help_text = "Opens up the metadata editor dialog.",
     .run = run,
 };

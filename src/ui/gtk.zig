@@ -12,7 +12,6 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
 pub const c = @import("c_gtk");
-const util = @import("util");
 
 /// A GTK widget pointer in the shape the C API uses.
 pub const Widget = [*c]c.GtkWidget;
@@ -80,51 +79,6 @@ pub fn printZ(gpa: Allocator, comptime fmt: []const u8, args: anytype) Allocator
     return dupeZ(gpa, text);
 }
 
-/// `g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, …)` with a heap allocated closure.
-/// This is the UI implementation of `util.Dispatcher`: it is thread safe, so
-/// background workers may call it from any thread.
-pub const IdleDispatcher = struct {
-    gpa: Allocator,
-
-    const Closure = struct {
-        gpa: Allocator,
-        task: util.Dispatcher.Task,
-    };
-
-    pub fn init(gpa: Allocator) IdleDispatcher {
-        return .{ .gpa = gpa };
-    }
-
-    pub fn dispatcher(self: *IdleDispatcher) util.Dispatcher {
-        return .{ .ctx = self, .vtable = &vtable };
-    }
-
-    const vtable: util.Dispatcher.VTable = .{ .post = post };
-
-    fn post(ctx: *anyopaque, task: util.Dispatcher.Task) void {
-        const self: *IdleDispatcher = @ptrCast(@alignCast(ctx));
-        const closure = self.gpa.create(Closure) catch @panic("out of memory queueing a main-loop task");
-        closure.* = .{ .gpa = self.gpa, .task = task };
-        _ = c.g_idle_add_full(c.G_PRIORITY_DEFAULT_IDLE, idleCallback, closure, closureDestroy);
-    }
-
-    fn idleCallback(data: ?*anyopaque) callconv(.c) c.gboolean {
-        const closure: *Closure = @ptrCast(@alignCast(data));
-        const task = closure.task;
-        // The closure is freed by `closureDestroy` when GLib finalizes the
-        // source (which happens right after a `SOURCE_REMOVE` return);
-        // freeing it here as well would be a double free.
-        task.run(task.ctx);
-        return SOURCE_REMOVE;
-    }
-
-    fn closureDestroy(data: ?*anyopaque) callconv(.c) void {
-        // Only runs when the source is removed before firing.
-        const closure: *Closure = @ptrCast(@alignCast(data));
-        closure.gpa.destroy(closure);
-    }
-};
-
 /// State of a modal window while `runModal` spins its nested loop.
 const ModalState = struct {
     gpa: Allocator,
@@ -187,6 +141,13 @@ pub fn terminateWaits() void {
 
 pub fn isTerminating() bool {
     return terminating;
+}
+
+/// Whether a nested loop waits for an answer right now (a modal dialog, an
+/// async GTK dialog, a clipboard read). The control server holds requests
+/// back meanwhile: they would change the document under the dialog.
+pub fn isWaiting() bool {
+    return innermost_wait != null;
 }
 
 /// [`PendingAnswer.dismiss`] for async GIO operations: `ctx` is the

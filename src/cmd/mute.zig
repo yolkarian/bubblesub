@@ -13,6 +13,8 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const mute: api.Command = .{
     .names = &.{"mute"},
+    .category = .playback,
+    .kind = .state,
     .help_text = "Mutes or unmutes the video audio.",
     .args = &.{
         .{

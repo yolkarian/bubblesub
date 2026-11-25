@@ -56,10 +56,13 @@ pub const SortStyle = enum {
 /// `sub-sort [-t|--target=selected] [-s|--style=start]`.
 pub const sub_sort: api.Command = .{
     .names = &.{"sub-sort"},
+    .category = .edit,
+    .kind = .edit,
     .help_text = "Sorts all subtitles by their start time.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .flags = &.{ "-t", "--target" },
             .default = sub_util.default_target,
             .help = "subtitles to process",

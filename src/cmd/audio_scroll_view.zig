@@ -28,9 +28,12 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const audio_scroll_view: api.Command = .{
     .names = &.{ "audio-scroll-view", "spectrogram-scroll-view" },
+    .category = .audio_view,
+    .kind = .state,
     .help_text = "Scrolls the spectrogram horizontally by its width's percentage.",
     .args = &.{.{
         .dest = "delta",
+        .value_type = .float,
         .flags = &.{ "-d", "--delta" },
         .required = true,
         .help = "factor to shift the viewport by",

@@ -28,6 +28,8 @@ const widget_names = blk: {
 
 pub const focus_widget: api.Command = .{
     .names = &.{"focus-widget"},
+    .category = .gui,
+    .kind = .presentation,
     .help_text = "Focuses given widget.",
     .args = &.{
         .{

@@ -12,9 +12,12 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const set_playback_speed: api.Command = .{
     .names = &.{"set-playback-speed"},
+    .category = .playback,
+    .kind = .state,
     .help_text = "Adjusts the video playback speed.",
     .args = &.{.{
         .dest = "expression",
+        .value_type = .expr,
         .help = "expression to calculate new playback speed",
     }},
     .run = run,

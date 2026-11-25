@@ -9,11 +9,14 @@ const sub_util = @import("sub_util.zig");
 /// `sub-clone [-t|--target=selected]` (alias `sub-duplicate`).
 pub const sub_clone: api.Command = .{
     .names = &.{ "sub-clone", "sub-duplicate" },
+    .category = .edit,
+    .kind = .edit,
     .help_text = "Duplicates given subtitles.",
     .help_text_extra = "Duplicated subtitles are interleaved with the source subtitles.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .flags = &.{ "-t", "--target" },
             .default = sub_util.default_target,
             .help = "subtitles to clone",

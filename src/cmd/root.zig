@@ -73,6 +73,15 @@ pub const styles_manager = @import("styles_manager.zig");
 pub const undo = @import("undo.zig");
 pub const video_pan = @import("video_pan.zig");
 pub const video_zoom = @import("video_zoom.zig");
+pub const query = @import("query.zig");
+pub const styles = @import("styles.zig");
+pub const info = @import("info.zig");
+pub const sub_find = @import("sub_find.zig");
+pub const spelling = @import("spelling.zig");
+pub const sub_tag = @import("sub_tag.zig");
+pub const option = @import("option.zig");
+pub const video_info = @import("video_info.zig");
+pub const audio_analysis = @import("audio_analysis.zig");
 pub const misc_util = @import("misc_util.zig");
 pub const search_regex = @import("search_regex.zig");
 pub const doc = @import("doc.zig");
@@ -104,6 +113,15 @@ const misc_commands = audio_scroll_view.commands ++
     noop.commands ++
     pause.commands ++
     play_region.commands ++
+    query.commands ++
+    styles.commands ++
+    info.commands ++
+    sub_find.commands ++
+    spelling.commands ++
+    sub_tag.commands ++
+    option.commands ++
+    video_info.commands ++
+    audio_analysis.commands ++
     quit.commands ++
     reload_cmds.commands ++
     save_audio_sample.commands ++

@@ -42,6 +42,8 @@ const widget_names = blk: {
 
 pub const show_widget: api.Command = .{
     .names = &.{"show-widget"},
+    .category = .gui,
+    .kind = .presentation,
     .help_text = "Shows or hides given widget.",
     .args = &.{
         .{

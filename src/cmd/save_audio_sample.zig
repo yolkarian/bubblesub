@@ -76,28 +76,41 @@ fn run(ctx: *api.Context) anyerror!void {
         else => return ctx.fail("cannot save the audio sample: {s}", .{@errorName(err)}),
     };
     ctx.api.log.info("saved audio sample to {s}", .{resolved});
+
+    const js = try ctx.out();
+    try js.objectField("path");
+    try js.write(resolved);
+    try js.objectField("start");
+    try ctx.writeTime(js, start);
+    try js.objectField("end");
+    try ctx.writeTime(js, end);
 }
 
 pub const save_audio_sample: api.Command = .{
     .names = &.{"save-audio-sample"},
+    .category = .@"export",
+    .kind = .query,
     .help_text = "Saves given subtitles to a WAV file.",
     .help_text_extra = "Prompts user to choose where to save the file to if the path wasn't " ++
         "specified in the command arguments.",
     .args = &.{
         .{
             .dest = "start",
+            .value_type = .time,
             .flags = &.{ "-s", "--start" },
             .default = "a.s",
             .help = "start of the audio sample",
         },
         .{
             .dest = "end",
+            .value_type = .time,
             .flags = &.{ "-e", "--end" },
             .default = "a.e",
             .help = "end of the audio sample",
         },
         .{
             .dest = "path",
+            .value_type = .path,
             .flags = &.{ "-p", "--path" },
             .default = "",
             .help = "path to save the sample to",

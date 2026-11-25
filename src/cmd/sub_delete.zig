@@ -10,10 +10,13 @@ const sub_util = @import("sub_util.zig");
 /// `sub-delete [-t|--target=selected]`.
 pub const sub_delete: api.Command = .{
     .names = &.{"sub-delete"},
+    .category = .edit,
+    .kind = .edit,
     .help_text = "Deletes given subtitles.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .flags = &.{ "-t", "--target" },
             .default = sub_util.default_target,
             .help = "subtitles to delete",

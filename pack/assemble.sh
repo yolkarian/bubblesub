@@ -201,6 +201,12 @@ cp /usr/share/hunspell/en_US.aff /usr/share/hunspell/en_US.dic "$OUT/share/hunsp
 install -m755 /bubblesub/pack/run-bubblesub.sh "$OUT/bubblesub"
 install -m644 /bubblesub/pack/README-portable.md "$OUT/README.md"
 
+# bubblesub-cli is static (no libc, no bundled libraries) and finds the
+# launcher next to it; the agent skill goes with it.
+install -m755 /bubblesub/zig-out/bin/bubblesub-cli "$OUT/bubblesub-cli"
+mkdir -p "$OUT/share/bubblesub/skill/bubblesub-cli"
+install -m644 /bubblesub/docs/skill/bubblesub-cli/SKILL.md "$OUT/share/bubblesub/skill/bubblesub-cli/SKILL.md"
+
 # ---------------------------------------------------------------- metadata
 printf '%s\n' "$version" > "$OUT/VERSION"
 git -C /bubblesub rev-parse --short HEAD > "$OUT/GIT-REV" 2>/dev/null || true

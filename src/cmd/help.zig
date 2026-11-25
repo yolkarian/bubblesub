@@ -231,6 +231,8 @@ fn listCommands(ctx: *api.Context, origin: api.Origin) !void {
 
 pub const help: api.Command = .{
     .names = &.{"help"},
+    .category = .app,
+    .kind = .query,
     .help_text = "Lists available commands.",
     .args = &.{
         .{

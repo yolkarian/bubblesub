@@ -47,15 +47,19 @@ pub const audio_set_sel: api.Command = .{
         "spectrogram-set-sel",
         "spectrogram-set-selection",
     },
+    .category = .audio_view,
+    .kind = .state,
     .help_text = "Sets the spectrogram selection.",
     .args = &.{
         .{
             .dest = "start",
+            .value_type = .time,
             .flags = &.{ "-s", "--start" },
             .help = "new start of the selection",
         },
         .{
             .dest = "end",
+            .value_type = .time,
             .flags = &.{ "-e", "--end" },
             .help = "new end of the selection",
         },

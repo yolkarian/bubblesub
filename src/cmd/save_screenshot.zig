@@ -81,22 +81,38 @@ fn run(ctx: *api.Context) anyerror!void {
         else => return error.ResourceUnavailable,
     };
     ctx.api.log.info("saved screenshot to {s}", .{resolved});
+
+    const js = try ctx.out();
+    try js.objectField("path");
+    try js.write(resolved);
+    try js.objectField("pts");
+    try ctx.writeTime(js, pts);
+    if (stream.screenshotSize(width, height)) |size| {
+        try js.objectField("width");
+        try js.write(size.w);
+        try js.objectField("height");
+        try js.write(size.h);
+    } else |_| {}
 }
 
 pub const save_screenshot: api.Command = .{
     .names = &.{"save-screenshot"},
+    .category = .@"export",
+    .kind = .query,
     .help_text = "Makes a screenshot of given video frame.",
     .help_text_extra = "Prompts user to choose where to save the file to if the path wasn't " ++
         "specified in the command arguments.",
     .args = &.{
         .{
             .dest = "pts",
+            .value_type = .time,
             .flags = &.{"--pts"},
             .default = "cf",
             .help = "which frame to make screenshot of",
         },
         .{
             .dest = "path",
+            .value_type = .path,
             .flags = &.{ "-p", "--path" },
             .default = "",
             .help = "path to save the screenshot to",
@@ -109,11 +125,13 @@ pub const save_screenshot: api.Command = .{
         },
         .{
             .dest = "width",
+            .value_type = .int,
             .flags = &.{"--width"},
             .help = "width of the screenshot (by default, original video width)",
         },
         .{
             .dest = "height",
+            .value_type = .int,
             .flags = &.{"--height"},
             .help = "height of the screenshot (by default, original video height)",
         },

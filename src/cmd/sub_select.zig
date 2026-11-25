@@ -12,10 +12,13 @@ const sub_util = @import("sub_util.zig");
 /// `sub-select target`.
 pub const sub_select: api.Command = .{
     .names = &.{"sub-select"},
+    .category = .select,
+    .kind = .state,
     .help_text = "Selects given subtitles.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .metavar = "target",
             .help = "subtitles to select",
         },

@@ -31,17 +31,18 @@ const testing = std.testing;
 /// messages can point at the module a declaration lives in.
 const module_names = [_][]const u8{
     // CmdSubs:
-    "sub_clipboard",  "sub_clone",       "sub_delete",         "sub_insert",        "karaoke",
-    "sub_merge",      "sub_move",        "sub_select",         "sub_set",           "sub_shift",
-    "sub_sort",       "sub_split",       "sub_stretch",
+    "sub_clipboard",  "sub_clone",          "sub_delete",      "sub_insert",        "karaoke",
+    "sub_merge",      "sub_move",           "sub_select",      "sub_set",           "sub_shift",
+    "sub_sort",       "sub_split",          "sub_stretch",
     // CmdMisc:
-           "audio_scroll_view", "audio_set_sel",
-    "audio_set_view", "audio_zoom_view", "file_ops",           "file_properties",   "focus_widget",
-    "help",           "mute",            "noop",               "pause",             "play_region",
-    "quit",           "reload_cmds",     "save_audio_sample",  "save_screenshot",   "search",
-    "seek",           "set_palette",     "set_playback_speed", "set_volume",        "show_view",
-    "show_widget",    "spellcheck",      "styles_manager",     "undo",              "video_pan",
-    "video_zoom",
+        "audio_scroll_view", "audio_set_sel",
+    "audio_set_view", "audio_zoom_view",    "file_ops",        "file_properties",   "focus_widget",
+    "help",           "mute",               "noop",            "pause",             "play_region",
+    "query",          "styles",             "info",            "sub_find",          "spelling",
+    "sub_tag",        "option",             "video_info",      "audio_analysis",    "quit",
+    "reload_cmds",    "save_audio_sample",  "save_screenshot", "search",            "seek",
+    "set_palette",    "set_playback_speed", "set_volume",      "show_view",         "show_widget",
+    "spellcheck",     "styles_manager",     "undo",            "video_pan",         "video_zoom",
 };
 
 test "every command has a single-sentence help text without padding" {

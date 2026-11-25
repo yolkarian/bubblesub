@@ -1,5 +1,6 @@
 const std = @import("std");
 const Translator = @import("translate_c").Translator;
+const zon = @import("build.zig.zon");
 
 /// System C libraries, each translated into its own Zig module.
 const CLib = struct {
@@ -52,6 +53,8 @@ const Mod = struct {
 
 const mods = [_]Mod{
     .{ .name = "util", .root = "src/util/root.zig", .deps = &.{ "c_glib", "c_pcre2" } },
+    // The CLI's wire contract; pure Zig, shared with the static client.
+    .{ .name = "protocol", .root = "src/protocol/root.zig", .deps = &.{} },
     .{ .name = "ass_tags", .root = "src/ass_tags/root.zig", .deps = &.{"util"} },
     .{ .name = "fmt", .root = "src/fmt/root.zig", .deps = &.{ "util", "c_sndfile" } },
     .{ .name = "cfg", .root = "src/cfg/root.zig", .deps = &.{ "util", "c_yaml" } },
@@ -60,6 +63,7 @@ const mods = [_]Mod{
     .{ .name = "api", .root = "src/api/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "z2d" } },
     .{ .name = "cmd", .root = "src/cmd/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api" } },
     .{ .name = "plugin", .root = "src/plugin/root.zig", .deps = &.{ "util", "fmt", "cfg", "api", "cmd" }, .test_step = false },
+    .{ .name = "control", .root = "src/control/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "cmd", "protocol", "c_glib" } },
     .{ .name = "ui", .root = "src/ui/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "cmd", "plugin", "c_gtk", "c_mpv", "msgpack" } },
 };
 
@@ -87,6 +91,11 @@ pub fn build(b: *std.Build) void {
         const dep = b.dependency(pkg.dependency, .{ .target = target, .optimize = optimize });
         registry.put(b.allocator, pkg.name, dep.module(pkg.module)) catch @panic("OOM");
     }
+
+    // `build_info.version`: reported by `bubblesub-cli version` and the
+    // session records.
+    const build_info = b.addOptions();
+    build_info.addOption([]const u8, "version", zon.version);
 
     const test_all = b.step("test", "Run all unit tests");
     for (mods) |spec| {
@@ -193,6 +202,7 @@ pub fn build(b: *std.Build) void {
     });
     for (mods) |spec| exe_mod.addImport(spec.name, registry.get(spec.name).?);
     exe_mod.addImport("clap", registry.get("clap").?);
+    exe_mod.addOptions("build_info", build_info);
     const exe = b.addExecutable(.{ .name = "bubblesub", .root_module = exe_mod });
     b.installArtifact(exe);
 
@@ -205,6 +215,60 @@ pub fn build(b: *std.Build) void {
     const run_main_tests = b.addRunArtifact(main_tests);
     b.step("test-main", "Run the tests of the program entry point").dependOn(&run_main_tests.step);
     test_all.dependOn(&run_main_tests.step);
+
+    // `bubblesub-cli`: a static client without libc. Its offline help comes
+    // from a manifest of the built-in commands generated at build time,
+    // together with the agent skill.
+    const gen_mod = b.createModule(.{
+        .root_source_file = b.path("src/cli/gen.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    for (mods) |spec| gen_mod.addImport(spec.name, registry.get(spec.name).?);
+    gen_mod.addOptions("build_info", build_info);
+    const gen_exe = b.addExecutable(.{ .name = "gen_cli", .root_module = gen_mod });
+    const gen_run = b.addRunArtifact(gen_exe);
+    const manifest_json = gen_run.addOutputFileArg("manifest.json");
+    const skill_md = gen_run.addOutputFileArg("SKILL.md");
+    const cli_data_files = b.addWriteFiles();
+    _ = cli_data_files.addCopyFile(manifest_json, "manifest.json");
+    _ = cli_data_files.addCopyFile(skill_md, "SKILL.md");
+    const cli_data_root = cli_data_files.add("cli_data.zig",
+        \\pub const manifest = @embedFile("manifest.json");
+        \\pub const skill = @embedFile("SKILL.md");
+        \\
+    );
+    const cli_mod = b.createModule(.{
+        .root_source_file = b.path("src/cli/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    cli_mod.addImport("protocol", registry.get("protocol").?);
+    cli_mod.addImport("cli_data", b.createModule(.{ .root_source_file = cli_data_root }));
+    cli_mod.addOptions("build_info", build_info);
+    const cli_exe = b.addExecutable(.{ .name = "bubblesub-cli", .root_module = cli_mod });
+    b.installArtifact(cli_exe);
+
+    const cli_tests = b.addTest(.{
+        .name = "test-cli",
+        .root_module = cli_mod,
+        .filters = if (test_filter) |f| b.dupeStrings(&.{f}) else &.{},
+    });
+    const run_cli_tests = b.addRunArtifact(cli_tests);
+    b.step("test-cli", "Run the tests of bubblesub-cli").dependOn(&run_cli_tests.step);
+    test_all.dependOn(&run_cli_tests.step);
+
+    // The committed skill: `zig build skill` regenerates it, `zig build test`
+    // fails while it is stale.
+    const skill_path = "docs/skill/bubblesub-cli/SKILL.md";
+    const skill_install = b.addUpdateSourceFiles();
+    skill_install.addCopyFileToSource(skill_md, skill_path);
+    b.step("skill", "Regenerate " ++ skill_path ++ " from the commands").dependOn(&skill_install.step);
+    const skill_check = b.addRunArtifact(gen_exe);
+    skill_check.addArg("--check");
+    skill_check.addFileArg(b.path(skill_path));
+    test_all.dependOn(&skill_check.step);
 
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());

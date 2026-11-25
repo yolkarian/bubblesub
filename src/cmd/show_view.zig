@@ -21,6 +21,8 @@ const view_names = blk: {
 
 pub const show_view: api.Command = .{
     .names = &.{"show-view"},
+    .category = .gui,
+    .kind = .presentation,
     .help_text = "Switches to a different view layout.",
     .args = &.{.{
         .dest = "view",

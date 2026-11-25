@@ -72,10 +72,13 @@ pub fn mergeText(gpa: std.mem.Allocator, chunks: []const []const u8, separator: 
 /// (alias `sub-join`).
 pub const sub_merge: api.Command = .{
     .names = &.{ "sub-merge", "sub-join" },
+    .category = .edit,
+    .kind = .edit,
     .help_text = "Merges given subtitles together.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .flags = &.{ "-t", "--target" },
             .default = sub_util.default_target,
             .help = "subtitles to merge",

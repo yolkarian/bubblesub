@@ -474,8 +474,11 @@ fn onTerminated(ctx: *MainWindow) void {
     ctx.console.storeHistory();
 }
 
-fn onRequestQuit(ctx: *MainWindow) void {
+fn onRequestQuit(ctx: *MainWindow, request: api.gui.QuitRequest) void {
     ctx.quit_requested = true;
+    // The `quit` command already confirmed (or was told to discard) the
+    // unsaved changes; asking again would show the dialog twice.
+    if (request.confirmed and ctx.closing == .ready) ctx.closing = .confirmed;
     ctx.requestClose();
 }
 

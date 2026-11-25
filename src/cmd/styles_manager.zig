@@ -119,6 +119,8 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const manage_styles: api.Command = .{
     .names = &.{ "manage-styles", "styles-manager", "style-manager" },
+    .category = .style,
+    .kind = .interactive,
     .help_text = "Opens up the style manager.",
     .isEnabled = isEnabled,
     .run = run,

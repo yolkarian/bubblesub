@@ -18,6 +18,7 @@ const Allocator = std.mem.Allocator;
 const api = @import("api");
 const fmt = @import("fmt");
 const ass = fmt.ass;
+const transform = @import("ass_tags").transform;
 
 const gtk = @import("gtk.zig");
 const c = gtk.c;
@@ -40,175 +41,6 @@ pub const Mode = enum {
 /// `LOCK_X_AXIS_MODIFIER` (Shift) and `LOCK_Y_AXIS_MODIFIER` (Ctrl).
 pub const LOCK_X_AXIS: c.GdkModifierType = c.GDK_SHIFT_MASK;
 pub const LOCK_Y_AXIS: c.GdkModifierType = c.GDK_CONTROL_MASK;
-
-// ---------------------------------------------------------------------------
-// Pure helpers (unit tested without a display)
-// ---------------------------------------------------------------------------
-
-/// `clean_ass_tags`: joins `{a}{b}` tag groups into `{ab}` and drops empty
-/// `{}` groups.
-pub fn cleanAssTags(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    try out.ensureTotalCapacity(gpa, text.len);
-    var i: usize = 0;
-    while (i < text.len) {
-        if (text[i] == '}' and i + 1 < text.len and text[i + 1] == '{') {
-            i += 2;
-            continue;
-        }
-        if (text[i] == '{' and i + 1 < text.len and text[i + 1] == '}') {
-            i += 2;
-            continue;
-        }
-        try out.append(gpa, text[i]);
-        i += 1;
-    }
-    return out.toOwnedSlice(gpa);
-}
-
-/// Half of the ASS tags a subtitle transform mode maintains.
-pub const PairKind = enum { position, origin };
-
-/// The single-number tags (`\frX`, `\faX`, `\fscX`).
-pub const ValueKind = enum { rotation, shear, scale };
-
-/// The ASS axis of a value tag.
-pub const Axis = enum { x, y, z };
-
-fn axisName(axis: Axis) []const u8 {
-    return switch (axis) {
-        .x => "x",
-        .y => "y",
-        .z => "z",
-    };
-}
-
-/// `\pos(` / `\org(`.
-pub fn pairPrefix(kind: PairKind) []const u8 {
-    return switch (kind) {
-        .position => "\\pos(",
-        .origin => "\\org(",
-    };
-}
-
-/// The tag name used when writing a pair tag (`{\pos(…)}}`).
-pub fn pairTagName(kind: PairKind) []const u8 {
-    return switch (kind) {
-        .position => "pos",
-        .origin => "org",
-    };
-}
-
-/// `_get_regex` of the value handlers.
-pub fn valuePrefix(kind: ValueKind, axis: Axis) []const u8 {
-    return switch (kind) {
-        .rotation => switch (axis) {
-            .x => "\\frx",
-            .y => "\\fry",
-            .z => "\\frz",
-        },
-        .shear => switch (axis) {
-            .x => "\\fax",
-            .y => "\\fay",
-            .z => "\\faz",
-        },
-        .scale => switch (axis) {
-            .x => "\\fscx",
-            .y => "\\fscy",
-            .z => "\\fscz",
-        },
-    };
-}
-
-/// Where one tag occurrence sits in the text.
-pub const TagSpan = struct {
-    start: usize,
-    end: usize,
-    x: ?f64 = null,
-    y: ?f64 = null,
-    value: ?f64 = null,
-};
-
-/// Finds the first `\pos(`/`\org(` tag and its coordinates.
-pub fn findPairTag(text: []const u8, prefix: []const u8) ?TagSpan {
-    const start = std.mem.find(u8, text, prefix) orelse return null;
-    var index = start + prefix.len;
-    const x_value = parseNumber(text, &index) orelse return null;
-    if (index >= text.len or text[index] != ',') return null;
-    index += 1;
-    const y_value = parseNumber(text, &index) orelse return null;
-    if (index >= text.len or text[index] != ')') return null;
-    return .{ .start = start, .end = index + 1, .x = x_value, .y = y_value };
-}
-
-/// Finds the first single-number tag (`\frx`, `\fax`, `\fscx`, …).
-pub fn findValueTag(text: []const u8, prefix: []const u8) ?TagSpan {
-    const start = std.mem.find(u8, text, prefix) orelse return null;
-    var index = start + prefix.len;
-    const value = parseNumber(text, &index) orelse return null;
-    return .{ .start = start, .end = index, .value = value };
-}
-
-/// Python's `float()` for the shapes the tag regexes accept: optional sign,
-/// digits and dots. Advances `index` past the number.
-fn parseNumber(text: []const u8, index: *usize) ?f64 {
-    const start = index.*;
-    var end = start;
-    if (end < text.len and (text[end] == '-' or text[end] == '+')) end += 1;
-    const digits_start = end;
-    while (end < text.len and (std.ascii.isDigit(text[end]) or text[end] == '.')) end += 1;
-    if (end == digits_start) return null;
-    const value = std.fmt.parseFloat(f64, text[start..end]) catch return null;
-    index.* = end;
-    return value;
-}
-
-/// Removes the tag span from `text` (Python's `regex.sub("", text)`).
-fn cutSpan(gpa: Allocator, text: []const u8, span: TagSpan) Allocator.Error![]u8 {
-    const out = try gpa.alloc(u8, text.len - (span.end - span.start));
-    @memcpy(out[0..span.start], text[0..span.start]);
-    @memcpy(out[span.start..], text[span.end..]);
-    return out;
-}
-
-/// `regex.sub("", text)` for a pair tag.
-fn removePairTag(gpa: Allocator, text: []const u8, kind: PairKind) Allocator.Error![]u8 {
-    const span = findPairTag(text, pairPrefix(kind)) orelse return gpa.dupe(u8, text);
-    return cutSpan(gpa, text, span);
-}
-
-/// `regex.sub("", text)` for a value tag.
-fn removeValueTag(gpa: Allocator, text: []const u8, kind: ValueKind, axis: Axis) Allocator.Error![]u8 {
-    const span = findValueTag(text, valuePrefix(kind, axis)) orelse return gpa.dupe(u8, text);
-    return cutSpan(gpa, text, span);
-}
-
-/// `{{\pos(x,y)}}` / `{{\org(x,y)}}`.
-fn pairTag(gpa: Allocator, kind: PairKind, x: f64, y: f64) Allocator.Error![]u8 {
-    return gpa.print("{{\\{s}({d:.2},{d:.2})}}", .{ pairTagName(kind), x, y });
-}
-
-/// `{{\frx45.0}}` / `{{\fax1.00}}` / `{{\fscx100.00}}`.
-fn valueTag(gpa: Allocator, kind: ValueKind, axis: Axis, value: f64) Allocator.Error![]u8 {
-    const name = switch (kind) {
-        .rotation => "fr",
-        .shear => "fa",
-        .scale => "fsc",
-    };
-    return switch (kind) {
-        .rotation => gpa.print("{{\\{s}{s}{d:.1}}}", .{ name, axisName(axis), value }),
-        .shear, .scale => gpa.print("{{\\{s}{s}{d:.2}}}", .{ name, axisName(axis), value }),
-    };
-}
-
-/// Prepends `tag` to `text` and joins adjacent tag groups (`_get_ass_tag` +
-/// `clean_ass_tags`).
-fn prependTag(gpa: Allocator, text: []const u8, tag: []const u8) Allocator.Error![]u8 {
-    const combined = try std.mem.concat(gpa, u8, &.{ tag, text });
-    defer gpa.free(combined);
-    return cleanAssTags(gpa, combined);
-}
 
 /// Mouse→video coordinate mapper (`MousePosCalculator`).
 pub const MousePosCalculator = struct {
@@ -265,7 +97,7 @@ pub const MousePosCalculator = struct {
 };
 
 /// `_get_axis` of `SubRotationHandler`: Shift selects y, Ctrl x, else z.
-pub fn rotationAxis(modifiers: c.GdkModifierType) Axis {
+pub fn rotationAxis(modifiers: c.GdkModifierType) transform.Axis {
     if (modifiers & c.GDK_SHIFT_MASK != 0) return .y;
     if (modifiers & c.GDK_CONTROL_MASK != 0) return .x;
     return .z;
@@ -324,7 +156,7 @@ pub const Handler = struct {
     }
 
     /// The pair tag an absolute-position mode maintains.
-    pub fn pairKind(self: Handler) ?PairKind {
+    pub fn pairKind(self: Handler) ?transform.PairKind {
         return switch (self.mode) {
             .sub_position => .position,
             .sub_rotation_origin => .origin,
@@ -333,7 +165,7 @@ pub const Handler = struct {
     }
 
     /// The value tag a relative mode maintains.
-    pub fn valueKind(self: Handler) ?ValueKind {
+    pub fn valueKind(self: Handler) ?transform.ValueKind {
         return switch (self.mode) {
             .sub_rotation => .rotation,
             .sub_shear => .shear,
@@ -361,7 +193,7 @@ pub const Handler = struct {
                 if (selection.len > 0) {
                     const text = a.subs.events().get(selection[0]).text;
                     const axis = rotationAxis(modifiers);
-                    if (findValueTag(text, valuePrefix(.rotation, axis))) |span| {
+                    if (transform.findValueTag(text, transform.valuePrefix(.rotation, axis))) |span| {
                         self.initial_angle = span.value orelse 0;
                     }
                 }
@@ -371,10 +203,10 @@ pub const Handler = struct {
                 if (selection.len > 0) {
                     const text = a.subs.events().get(selection[0]).text;
                     const kind = self.valueKind().?;
-                    if (findValueTag(text, valuePrefix(kind, .x))) |span| {
+                    if (transform.findValueTag(text, transform.valuePrefix(kind, .x))) |span| {
                         self.initial_value_x = span.value orelse self.initial_value_x;
                     }
-                    if (findValueTag(text, valuePrefix(kind, .y))) |span| {
+                    if (transform.findValueTag(text, transform.valuePrefix(kind, .y))) |span| {
                         self.initial_value_y = span.value orelse self.initial_value_y;
                     }
                 }
@@ -713,15 +545,15 @@ pub const Video = struct {
                 for (events) |event| {
                     var new_x = video_pos.x;
                     var new_y = video_pos.y;
-                    if (findPairTag(event.text, pairPrefix(kind))) |span| {
+                    if (transform.findPairTag(event.text, transform.pairPrefix(kind))) |span| {
                         if (modifiers & LOCK_X_AXIS != 0) {
                             new_x = span.x orelse 0;
                         } else if (modifiers & LOCK_Y_AXIS != 0) {
                             new_y = span.y orelse 0;
                         }
                     }
-                    const tag = pairTag(alloc, kind, new_x, new_y) catch continue;
-                    const text = prependTag(alloc, event.text, tag) catch continue;
+                    const tag = transform.pairTag(alloc, kind, new_x, new_y) catch continue;
+                    const text = transform.prependTag(alloc, event.text, tag) catch continue;
                     event.setText(text) catch {};
                 }
             },
@@ -732,9 +564,9 @@ pub const Video = struct {
                 const factor = std.math.pow(f64, 2, a.video_view.zoom);
                 const angle = self.handler.initial_angle + (pos.x - self.handler.initial_display_x) * 360.0 / factor;
                 for (events) |event| {
-                    const cut = removeValueTag(alloc, event.text, .rotation, axis) catch continue;
-                    const tag = valueTag(alloc, .rotation, axis, angle) catch continue;
-                    const text = prependTag(alloc, cut, tag) catch continue;
+                    const cut = transform.removeValueTag(alloc, event.text, .rotation, axis) catch continue;
+                    const tag = transform.valueTag(alloc, .rotation, axis, angle) catch continue;
+                    const text = transform.prependTag(alloc, cut, tag) catch continue;
                     event.setText(text) catch {};
                 }
             },
@@ -752,16 +584,16 @@ pub const Video = struct {
                 for (events) |event| {
                     var text: []const u8 = event.text;
                     if (modifiers & LOCK_X_AXIS == 0) {
-                        const cut = removeValueTag(alloc, text, kind, .x) catch continue;
-                        const tag = valueTag(alloc, kind, .x, value_x) catch continue;
-                        text = prependTag(alloc, cut, tag) catch continue;
+                        const cut = transform.removeValueTag(alloc, text, kind, .x) catch continue;
+                        const tag = transform.valueTag(alloc, kind, .x, value_x) catch continue;
+                        text = transform.prependTag(alloc, cut, tag) catch continue;
                     }
                     if (modifiers & LOCK_Y_AXIS == 0) {
-                        const cut = removeValueTag(alloc, text, kind, .y) catch continue;
-                        const tag = valueTag(alloc, kind, .y, value_y) catch continue;
-                        text = prependTag(alloc, cut, tag) catch continue;
+                        const cut = transform.removeValueTag(alloc, text, kind, .y) catch continue;
+                        const tag = transform.valueTag(alloc, kind, .y, value_y) catch continue;
+                        text = transform.prependTag(alloc, cut, tag) catch continue;
                     }
-                    const cleaned = cleanAssTags(alloc, text) catch continue;
+                    const cleaned = transform.cleanAssTags(alloc, text) catch continue;
                     event.setText(cleaned) catch {};
                 }
             },
@@ -785,8 +617,8 @@ pub const Video = struct {
                 const events = selectedEvents(self, alloc) orelse return;
                 const kind = self.handler.pairKind() orelse .position;
                 for (events) |event| {
-                    const cut = removePairTag(alloc, event.text, kind) catch continue;
-                    const cleaned = cleanAssTags(alloc, cut) catch continue;
+                    const cut = transform.removePairTag(alloc, event.text, kind) catch continue;
+                    const cleaned = transform.cleanAssTags(alloc, cut) catch continue;
                     event.setText(cleaned) catch {};
                 }
             },
@@ -796,8 +628,8 @@ pub const Video = struct {
                 const events = selectedEvents(self, alloc) orelse return;
                 const axis = rotationAxis(modifiers);
                 for (events) |event| {
-                    const cut = removeValueTag(alloc, event.text, .rotation, axis) catch continue;
-                    const cleaned = cleanAssTags(alloc, cut) catch continue;
+                    const cut = transform.removeValueTag(alloc, event.text, .rotation, axis) catch continue;
+                    const cleaned = transform.cleanAssTags(alloc, cut) catch continue;
                     event.setText(cleaned) catch {};
                 }
             },
@@ -807,9 +639,9 @@ pub const Video = struct {
                 const events = selectedEvents(self, alloc) orelse return;
                 const kind = self.handler.valueKind() orelse return;
                 for (events) |event| {
-                    const cut_x = removeValueTag(alloc, event.text, kind, .x) catch continue;
-                    const cut_xy = removeValueTag(alloc, cut_x, kind, .y) catch continue;
-                    const cleaned = cleanAssTags(alloc, cut_xy) catch continue;
+                    const cut_x = transform.removeValueTag(alloc, event.text, kind, .x) catch continue;
+                    const cut_xy = transform.removeValueTag(alloc, cut_x, kind, .y) catch continue;
+                    const cleaned = transform.cleanAssTags(alloc, cut_xy) catch continue;
                     event.setText(cleaned) catch {};
                 }
             },
@@ -1134,81 +966,6 @@ fn onMuteToggled(button: ?*c.GtkToggleButton, data: ?*anyopaque) callconv(.c) vo
 
 const testing = std.testing;
 
-test "clean_ass_tags joins and drops empty tag groups" {
-    const got = try cleanAssTags(testing.allocator, "{\\pos(1,2)}{\\frz3}text{}more");
-    defer testing.allocator.free(got);
-    try testing.expectEqualStrings("{\\pos(1,2)\\frz3}textmore", got);
-
-    const untouched = try cleanAssTags(testing.allocator, "plain text");
-    defer testing.allocator.free(untouched);
-    try testing.expectEqualStrings("plain text", untouched);
-}
-
-test "pair tags are found and removed" {
-    const span = findPairTag("{\\pos(12.50,-3)}hello", "\\pos(").?;
-    try testing.expectEqual(@as(f64, 12.5), span.x.?);
-    try testing.expectEqual(@as(f64, -3), span.y.?);
-    const cut = try cutSpan(testing.allocator, "{\\pos(12.50,-3)}hello", span);
-    defer testing.allocator.free(cut);
-    try testing.expectEqualStrings("{}hello", cut);
-    try testing.expect(findPairTag("{\\pos(1,2,3)}x", "\\pos(") == null);
-    try testing.expect(findPairTag("no tag here", "\\org(") == null);
-
-    // The regex only covers the tag itself; the empty `{}` left behind is
-    // removed by `clean_ass_tags`, exactly like the Python code.
-    const removed = try removePairTag(testing.allocator, "a{\\org(1,2)}b", .origin);
-    defer testing.allocator.free(removed);
-    try testing.expectEqualStrings("a{}b", removed);
-    const cleaned = try cleanAssTags(testing.allocator, removed);
-    defer testing.allocator.free(cleaned);
-    try testing.expectEqualStrings("ab", cleaned);
-}
-
-test "value tags are found with their initial value" {
-    const span = findValueTag("{\\frx45.5}hi", "\\frx").?;
-    try testing.expectEqual(@as(f64, 45.5), span.value.?);
-    try testing.expect(findValueTag("{\\fry1}", "\\frx") == null);
-    const shear = findValueTag("{\\fax-2.25}x", "\\fax").?;
-    try testing.expectEqual(@as(f64, -2.25), shear.value.?);
-
-    const removed = try removeValueTag(testing.allocator, "a{\\fscy200}b", .scale, .y);
-    defer testing.allocator.free(removed);
-    try testing.expectEqualStrings("a{}b", removed);
-    const cleaned = try cleanAssTags(testing.allocator, removed);
-    defer testing.allocator.free(cleaned);
-    try testing.expectEqualStrings("ab", cleaned);
-}
-
-test "tag text matches the Python formatting" {
-    const gpa = testing.allocator;
-
-    const pos = try pairTag(gpa, .position, 12.5, -3);
-    defer gpa.free(pos);
-    try testing.expectEqualStrings("{\\pos(12.50,-3.00)}", pos);
-
-    const origin = try pairTag(gpa, .origin, 1, 2);
-    defer gpa.free(origin);
-    try testing.expectEqualStrings("{\\org(1.00,2.00)}", origin);
-
-    const rotation = try valueTag(gpa, .rotation, .z, 45);
-    defer gpa.free(rotation);
-    try testing.expectEqualStrings("{\\frz45.0}", rotation);
-
-    const shear = try valueTag(gpa, .shear, .x, 1.5);
-    defer gpa.free(shear);
-    try testing.expectEqualStrings("{\\fax1.50}", shear);
-
-    const scale = try valueTag(gpa, .scale, .y, 100);
-    defer gpa.free(scale);
-    try testing.expectEqualStrings("{\\fscy100.00}", scale);
-}
-
-test "prepend joins adjacent tag groups" {
-    const got = try prependTag(testing.allocator, "{\\b1}text", "{\\pos(1.00,2.00)}");
-    defer testing.allocator.free(got);
-    try testing.expectEqualStrings("{\\pos(1.00,2.00)\\b1}text", got);
-}
-
 test "the mouse position calculator maps through the display" {
     const calc: MousePosCalculator = .{ .display_width = 400, .display_height = 300 };
     const display = calc.displayPos(200, 150);
@@ -1226,25 +983,16 @@ test "the defaults of the relative handlers" {
     const rotation: Handler = .{ .mode = .sub_rotation };
     try testing.expectEqual(@as(f64, 1), rotation.defaultScale());
     try testing.expect(rotation.pairKind() == null);
-    try testing.expectEqual(ValueKind.rotation, rotation.valueKind().?);
+    try testing.expectEqual(transform.ValueKind.rotation, rotation.valueKind().?);
 }
 
 test "rotation picks its axis from the modifiers" {
-    try testing.expectEqual(Axis.z, rotationAxis(0));
-    try testing.expectEqual(Axis.x, rotationAxis(c.GDK_CONTROL_MASK));
-    try testing.expectEqual(Axis.y, rotationAxis(c.GDK_SHIFT_MASK));
-    try testing.expectEqualStrings("\\frz", valuePrefix(.rotation, .z));
-    try testing.expectEqualStrings("\\fry", valuePrefix(.rotation, .y));
-    try testing.expectEqualStrings("\\frx", valuePrefix(.rotation, .x));
-}
-
-test "tag prefixes match the Python regexes" {
-    try testing.expectEqualStrings("\\pos(", pairPrefix(.position));
-    try testing.expectEqualStrings("\\org(", pairPrefix(.origin));
-    try testing.expectEqualStrings("\\fax", valuePrefix(.shear, .x));
-    try testing.expectEqualStrings("\\fay", valuePrefix(.shear, .y));
-    try testing.expectEqualStrings("\\fscx", valuePrefix(.scale, .x));
-    try testing.expectEqualStrings("\\fscy", valuePrefix(.scale, .y));
+    try testing.expectEqual(transform.Axis.z, rotationAxis(0));
+    try testing.expectEqual(transform.Axis.x, rotationAxis(c.GDK_CONTROL_MASK));
+    try testing.expectEqual(transform.Axis.y, rotationAxis(c.GDK_SHIFT_MASK));
+    try testing.expectEqualStrings("\\frz", transform.valuePrefix(.rotation, .z));
+    try testing.expectEqualStrings("\\fry", transform.valuePrefix(.rotation, .y));
+    try testing.expectEqualStrings("\\frx", transform.valuePrefix(.rotation, .x));
 }
 
 test "mode buttons map to the Python order" {

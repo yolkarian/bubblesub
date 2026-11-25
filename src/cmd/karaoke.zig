@@ -132,10 +132,13 @@ pub fn splitText(gpa: Allocator, text: []const u8, diag: ?*ass_tags.Diagnostic) 
 /// `sub-split-karaoke [-t|--target=selected]`.
 pub const sub_split_karaoke: api.Command = .{
     .names = &.{"sub-split-karaoke"},
+    .category = .edit,
+    .kind = .edit,
     .help_text = "Splits given subtitles according to the karaoke tags inside.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .flags = &.{ "-t", "--target" },
             .default = sub_util.default_target,
             .help = "subtitles to split",
@@ -211,10 +214,13 @@ fn runSplitKaraoke(ctx: *api.Context) anyerror!void {
 /// (alias `sub-join-karaoke`).
 pub const sub_merge_karaoke: api.Command = .{
     .names = &.{ "sub-merge-karaoke", "sub-join-karaoke" },
+    .category = .edit,
+    .kind = .edit,
     .help_text = "Merges given subtitles adding karaoke timing tags inbetween.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .flags = &.{ "-t", "--target" },
             .default = sub_util.default_target,
             .help = "subtitles to merge",

@@ -64,6 +64,15 @@ and its own `test-<module>` step, declared in `build.zig` (`mods`):
 | `cmd` | built-in commands | `cmd/` |
 | `ui` | GTK 4 front-end, neovim RPC (`zig-msgpack`) | `ui/` |
 | `plugin` | plugin host and C ABI | `pluginbase` + `api/cmd.py` |
+| `protocol` | the CLI's wire contract (pure Zig, shared with the client) | — |
+| `control` | control server, CLI runner, headless frontend | — |
+
+`src/cli/` is not a module of the editor: it is `bubblesub-cli`, a static
+executable built from `protocol` and a manifest of the commands that
+`src/cli/gen.zig` writes at build time (with `docs/skill/bubblesub-cli/SKILL.md`).
+A new command needs a `category` and a `kind` (see `api.Command`) and `value_type`
+on arguments that are times, selections or paths; `zig build docs skill`
+refreshes the generated documentation.
 
 Rules of thumb, the same ones the Python program followed:
 

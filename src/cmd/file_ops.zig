@@ -22,6 +22,8 @@ fn newRun(ctx: *api.Context) anyerror!void {
 
 pub const new: api.Command = .{
     .names = &.{"new"},
+    .category = .file,
+    .kind = .edit,
     .help_text = "Opens a new file.",
     .help_text_extra = "Prompts user to save the current file if there are unsaved changes.",
     .run = newRun,
@@ -72,12 +74,15 @@ fn subsDiagnostic(ctx: *api.Context) []const u8 {
 
 pub const open: api.Command = .{
     .names = &.{"open"},
+    .category = .file,
+    .kind = .edit,
     .help_text = "Opens an existing subtitles file.",
     .help_text_extra = "Prompts user to save the current file if there are unsaved changes. " ++
         "Prompts user to choose where to load the file from if the path " ++
         "wasn't specified in the command arguments.",
     .args = &.{.{
         .dest = "path",
+        .value_type = .path,
         .flags = &.{ "-p", "--path" },
         .default = "",
         .help = "path to load the subtitles from",
@@ -105,11 +110,14 @@ fn reopenRun(ctx: *api.Context) anyerror!void {
 
 pub const reopen: api.Command = .{
     .names = &.{ "reopen", "reload" },
+    .category = .file,
+    .kind = .edit,
     .help_text = "Reloads the currently loaded subtitles file from disk.",
     .help_text_extra = "Prompts user to save the current file if there are unsaved changes. " ++
         "Resets undo stack.",
     .args = &.{.{
         .dest = "path",
+        .value_type = .path,
         .flags = &.{ "-p", "--path" },
         .default = "",
         .help = "path to load the subtitles from",
@@ -148,6 +156,8 @@ fn saveRun(ctx: *api.Context) anyerror!void {
 
 pub const save: api.Command = .{
     .names = &.{"save"},
+    .category = .file,
+    .kind = .state,
     .help_text = "Saves the current subtitles to an ASS file.",
     .help_text_extra = "If the currently loaded subtitles weren't ever saved, prompts user " ++
         "to choose where to save the file to.",
@@ -182,11 +192,14 @@ fn saveAsRun(ctx: *api.Context) anyerror!void {
 
 pub const save_as: api.Command = .{
     .names = &.{"save-as"},
+    .category = .file,
+    .kind = .state,
     .help_text = "Saves the current subtitles to an ASS file.",
     .help_text_extra = "Prompts user to choose where to save the file to if the path wasn't " ++
         "specified in the command arguments.",
     .args = &.{.{
         .dest = "path",
+        .value_type = .path,
         .flags = &.{ "-p", "--path" },
         .default = "",
         .help = "optional path to save the subtitles to",
@@ -203,11 +216,11 @@ fn loadVideoRun(ctx: *api.Context) anyerror!void {
 
     // `show_prompt("Do you want to use this video file as the audio source?")`
     // happens before anything loads, so the user is not distracted by a video
-    // loading in the background.
-    const with_audio = promptYesNo(
-        ctx,
-        "Do you want to use this video file as the audio source?",
-    );
+    // loading in the background. `--audio` / `--no-audio` answer it upfront.
+    const with_audio = if (ctx.str("audio")) |answer|
+        std.mem.eql(u8, answer, "yes")
+    else
+        promptYesNo(ctx, "Do you want to use this video file as the audio source?");
 
     _ = ctx.api.video.loadStream(path, true) catch |err|
         return ctx.fail("cannot load video file {s}: {s}", .{ path, @errorName(err) });
@@ -234,15 +247,41 @@ fn promptYesNo(ctx: *api.Context, msg: []const u8) bool {
 
 pub const load_video: api.Command = .{
     .names = &.{"load-video"},
+    .category = .media,
+    .kind = .state,
     .help_text = "Loads a video file for video playback.",
     .help_text_extra = "Prompts user to choose where to load the file from if the path " ++
-        "wasn't specified in the command arguments.",
-    .args = &.{.{
-        .dest = "path",
-        .flags = &.{ "-p", "--path" },
-        .default = "",
-        .help = "path to load the video from",
-    }},
+        "wasn't specified in the command arguments, and whether to use it as the audio " ++
+        "source unless --audio or --no-audio is given.",
+    .args = &.{
+        .{
+            .dest = "path",
+            .value_type = .path,
+            .flags = &.{ "-p", "--path" },
+            .default = "",
+            .help = "path to load the video from",
+        },
+        .{
+            .dest = "audio",
+            .flags = &.{"--audio"},
+            .action = .store_const,
+            .const_value = "yes",
+            .group = 0,
+            .help = "also use the video file as the audio source",
+        },
+        .{
+            .dest = "audio",
+            .flags = &.{"--no-audio"},
+            .action = .store_const,
+            .const_value = "no",
+            .group = 0,
+            .help = "do not use the video file as the audio source",
+        },
+    },
+    .groups = &.{.{}},
+    .examples = &.{
+        .{ .cmdline = "load-video -p ep01.mkv --audio", .help = "video and audio from one file" },
+    },
     .run = loadVideoRun,
 };
 
@@ -256,6 +295,8 @@ fn cycleVideoRun(ctx: *api.Context) anyerror!void {
 
 pub const cycle_video: api.Command = .{
     .names = &.{"cycle-video"},
+    .category = .media,
+    .kind = .state,
     .help_text = "Switches to the next loaded video stream.",
     .run = cycleVideoRun,
 };
@@ -278,9 +319,12 @@ fn switchVideoRun(ctx: *api.Context) anyerror!void {
 
 pub const switch_video: api.Command = .{
     .names = &.{"switch-video"},
+    .category = .media,
+    .kind = .state,
     .help_text = "Switches to the chosen loaded video stream.",
     .args = &.{.{
         .dest = "index",
+        .value_type = .int,
         .help = "index of the stream to switch to",
     }},
     .run = switchVideoRun,
@@ -299,14 +343,21 @@ fn listVideoRun(ctx: *api.Context) anyerror!void {
     else
         null;
 
+    const js = try ctx.out();
+    try js.objectField("streams");
+    try js.beginArray();
     for (stream_list, 0..) |stream, index| {
         const marker: []const u8 = if (stream == current) "X" else " ";
         log.info("{s} {d}. {d} {s} ", .{ marker, index, stream.uid, stream.path });
+        try js.write(.{ .index = index, .uid = stream.uid, .path = stream.path, .current = stream == current });
     }
+    try js.endArray();
 }
 
 pub const list_video: api.Command = .{
     .names = &.{"list-video"},
+    .category = .media,
+    .kind = .query,
     .help_text = "Lists loaded video streams in the console.",
     .run = listVideoRun,
 };
@@ -325,11 +376,14 @@ fn loadAudioRun(ctx: *api.Context) anyerror!void {
 
 pub const load_audio: api.Command = .{
     .names = &.{"load-audio"},
+    .category = .media,
+    .kind = .state,
     .help_text = "Loads an audio file for audio playback.",
     .help_text_extra = "Prompts user to choose where to load the file from if the path " ++
         "wasn't specified in the command arguments.",
     .args = &.{.{
         .dest = "path",
+        .value_type = .path,
         .flags = &.{ "-p", "--path" },
         .default = "",
         .help = "path to load the audio from",
@@ -347,6 +401,8 @@ fn cycleAudioRun(ctx: *api.Context) anyerror!void {
 
 pub const cycle_audio: api.Command = .{
     .names = &.{"cycle-audio"},
+    .category = .media,
+    .kind = .state,
     .help_text = "Switches to the next loaded audio stream.",
     .run = cycleAudioRun,
 };
@@ -360,9 +416,12 @@ fn switchAudioRun(ctx: *api.Context) anyerror!void {
 
 pub const switch_audio: api.Command = .{
     .names = &.{"switch-audio"},
+    .category = .media,
+    .kind = .state,
     .help_text = "Switches to the chosen loaded audio stream.",
     .args = &.{.{
         .dest = "index",
+        .value_type = .int,
         .help = "index of the stream to switch to",
     }},
     .run = switchAudioRun,
@@ -381,6 +440,9 @@ fn listAudioRun(ctx: *api.Context) anyerror!void {
     else
         null;
 
+    const js = try ctx.out();
+    try js.objectField("streams");
+    try js.beginArray();
     for (stream_list, 0..) |stream, index| {
         const marker: []const u8 = if (stream == current) "X" else " ";
         log.info("{s} {d}. {d} {s} (delay: {d} ms)", .{
@@ -390,11 +452,15 @@ fn listAudioRun(ctx: *api.Context) anyerror!void {
             stream.path,
             stream.delay(),
         });
+        try js.write(.{ .index = index, .uid = stream.uid, .path = stream.path, .current = stream == current, .delay = stream.delay() });
     }
+    try js.endArray();
 }
 
 pub const list_audio: api.Command = .{
     .names = &.{"list-audio"},
+    .category = .media,
+    .kind = .query,
     .help_text = "Lists loaded audio streams in the console.",
     .run = listAudioRun,
 };
@@ -409,6 +475,8 @@ fn unloadVideoRun(ctx: *api.Context) anyerror!void {
 
 pub const unload_video: api.Command = .{
     .names = &.{"unload-video"},
+    .category = .media,
+    .kind = .state,
     .help_text = "Unloads currently loaded video file.",
     .run = unloadVideoRun,
 };
@@ -419,6 +487,8 @@ fn unloadAudioRun(ctx: *api.Context) anyerror!void {
 
 pub const unload_audio: api.Command = .{
     .names = &.{"unload-audio"},
+    .category = .media,
+    .kind = .state,
     .help_text = "Unloads currently loaded audio file.",
     .run = unloadAudioRun,
 };
@@ -437,11 +507,14 @@ fn setAudioDelayRun(ctx: *api.Context) anyerror!void {
 
 pub const set_audio_delay: api.Command = .{
     .names = &.{"set-audio-delay"},
+    .category = .media,
+    .kind = .state,
     .help_text = "Sets a delay to the currently loaded audio stream.",
     .help_text_extra = "Positive delay values will cause the audio to play later, " ++
         "while negative ones will cause it to play earlier.",
     .args = &.{.{
         .dest = "delay",
+        .value_type = .int,
         .help = "amount to dealy the stream",
     }},
     .isEnabled = setAudioDelayEnabled,

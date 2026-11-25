@@ -14,6 +14,7 @@ HOST_KIND=wayland
 bundle_checks
 host_checks
 command_line_checks
+cli_headless_checks
 
 echo
 echo "== the Wayland session =="
@@ -101,6 +102,8 @@ if [ -f /data/sample.mkv ]; then
 else
     echo "SKIP  no /data/sample.mkv"
 fi
+
+cli_gui_checks
 
 exec 3>&-
 kill $input $sway 2> /dev/null

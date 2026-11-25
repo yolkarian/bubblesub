@@ -25,9 +25,12 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const audio_zoom_view: api.Command = .{
     .names = &.{ "audio-zoom-view", "spectrogram-zoom-view" },
+    .category = .audio_view,
+    .kind = .state,
     .help_text = "Zooms the spectrogram in or out by the specified factor.",
     .args = &.{.{
         .dest = "delta",
+        .value_type = .float,
         .flags = &.{ "-d", "--delta" },
         .required = true,
         .help = "factor to zoom the viewport by",

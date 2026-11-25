@@ -116,6 +116,14 @@ pub fn ptsValue(
     };
 }
 
+/// `value` moved to the closest video frame when `enabled` and a video is
+/// loaded (what `Pts.get(align_to_near_frame=True)` does with its result).
+pub fn alignToNearFrame(ctx: *api.Context, value: i64, enabled: bool) anyerror!i64 {
+    if (!enabled or !ctx.api.video.hasCurrentStream()) return value;
+    const stream = try ctx.api.video.currentStream();
+    return stream.alignPtsToNearFrame(value) catch error.ResourceUnavailable;
+}
+
 /// One `{name}` substitution of [`formatTemplate`].
 pub const Param = struct {
     name: []const u8,

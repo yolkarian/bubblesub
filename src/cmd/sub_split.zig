@@ -14,10 +14,13 @@ const sub_util = @import("sub_util.zig");
 /// `sub-split [-t|--target=selected] [--no-align] [-p|--position]`.
 pub const sub_split: api.Command = .{
     .names = &.{"sub-split"},
+    .category = .edit,
+    .kind = .edit,
     .help_text = "Splits given subtitles at specified time.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .flags = &.{ "-t", "--target" },
             .default = sub_util.default_target,
             .help = "subtitles to split",
@@ -30,9 +33,13 @@ pub const sub_split: api.Command = .{
         },
         .{
             .dest = "position",
+            .value_type = .time,
             .flags = &.{ "-p", "--position" },
             .help = "position to split the subtitles at",
         },
+    },
+    .examples = &.{
+        .{ .cmdline = "sub-split -t 4 -p 12300", .help = "split line 4 at 0:12.300" },
     },
     .isEnabled = sub_util.targetEnabled,
     .run = runSplit,

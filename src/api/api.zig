@@ -20,6 +20,7 @@ const audio_view_mod = @import("audio_view.zig");
 const video_view_mod = @import("video_view.zig");
 const gui_mod = @import("gui.zig");
 const cmd_mod = @import("cmd.zig");
+const SpellSession = @import("spell_session.zig").SpellSession;
 const audio_mod = @import("audio.zig");
 const video_mod = @import("video.zig");
 
@@ -53,6 +54,36 @@ pub const CliArgs = struct {
     no_config: bool = false,
     no_video: bool = false,
     wipe_cache: bool = false,
+    /// Run without GTK: the session is driven through `bubblesub-cli` only.
+    headless: bool = false,
+    /// Session name for the control socket (`null`: derived from the mode).
+    name: ?[]const u8 = null,
+    /// Headless only: leave the terminal session and log to a file.
+    detach: bool = false,
+    /// Do not load the video and audio files the subtitles remember.
+    no_media: bool = false,
+    /// Do not start the control server.
+    no_control: bool = false,
+};
+
+/// How the program runs; reported by the `state` command.
+pub const SessionMode = enum {
+    /// Embedded without a frontend (tests, tools).
+    none,
+    gui,
+    headless,
+
+    pub fn name(self: SessionMode) []const u8 {
+        return @tagName(self);
+    }
+};
+
+/// The control session this process serves (see `src/control`).
+pub const SessionInfo = struct {
+    mode: SessionMode = .none,
+    /// Name of the control socket; empty without a control server.
+    name: []const u8 = "",
+    pid: i64 = 0,
 };
 
 /// Everything `Api.init` needs.
@@ -90,6 +121,11 @@ pub const Api = struct {
     video_view: VideoViewApi,
     gui: GuiApi,
     cmd: cmd_mod.CommandApi,
+    /// Filled in by the program once its control server runs; the strings
+    /// are owned by the program.
+    session: SessionInfo = .{},
+    /// The spell checker of the spell commands, kept for the session.
+    spell: SpellSession,
 
     /// Initializes every sub-API in place. `self` must be `undefined` or
     /// uninitialized; call `deinit` to release everything.
@@ -112,6 +148,7 @@ pub const Api = struct {
             .video_view = undefined,
             .gui = undefined,
             .cmd = undefined,
+            .spell = .{ .gpa = opts.gpa },
         };
 
         self.log.init(self.gpa, self.io, self.cfg, self.dispatcher);
@@ -182,6 +219,7 @@ pub const Api = struct {
         self.gui.terminated.disconnect(&self.audio, audio_mod.AudioApi.unloadAllStreams);
 
         self.cmd.deinit();
+        self.spell.deinit();
         self.gui.deinit();
         self.video_view.deinit();
         self.audio_view.deinit();
@@ -202,6 +240,7 @@ pub const Api = struct {
         self.video.unloadAllStreams();
         self.audio.unloadAllStreams();
 
+        if (self.args.no_media) return;
         if (!self.args.no_video) {
             const paths = self.subs.rememberedVideoPaths(self.gpa) catch return;
             defer SubtitlesApi.freePaths(self.gpa, paths);

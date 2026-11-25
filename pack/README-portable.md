@@ -13,6 +13,19 @@ GLib/GTK/GdkPixbuf module lookup, GSettings and fontconfig at this directory
 and then execs `bin/bubblesub`. Run the launcher, not the binary — the binary
 alone has no library search path.
 
+`./bubblesub-cli` drives the editor from the shell (the GUI you have open, or
+a headless session it starts with this directory's launcher):
+
+```sh
+./bubblesub-cli start subtitles.ass
+./bubblesub-cli sub-list --limit 10
+./bubblesub-cli help
+```
+
+It is a static executable and may be copied anywhere on `PATH`; it then finds
+the editor through `PATH` or `BUBBLESUB_BIN=/path/to/bubblesub`. The guide for
+it, also an agent skill, is `share/bubblesub/skill/bubblesub-cli/SKILL.md`.
+
 ## Requirements on the host
 
 Bundled: GTK 4.14, libmpv, ffms2, libass, FFmpeg, enchant-2, libplacebo and
@@ -41,6 +54,7 @@ Not bundled:
 
 ```
 bubblesub                launcher (sets the search paths)
+bubblesub-cli            command-line client (static)
 bin/bubblesub            the editor
 lib/                     shared libraries and loadable modules
 share/glib-2.0/schemas/  compiled GSettings schemas
@@ -49,6 +63,7 @@ share/mime/              shared-mime-info database (mime.cache)
 share/fonts/             DejaVu
 share/gdk-pixbuf/        loader cache template (@ROOT@ paths)
 share/hunspell/          en_US dictionary
+share/bubblesub/skill/   bubblesub-cli guide (SKILL.md)
 ```
 
 ## Notes for packagers

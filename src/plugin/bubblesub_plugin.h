@@ -1,5 +1,5 @@
 /*
- * bubblesub plugin ABI, version 1.
+ * bubblesub plugin ABI, version 2.
  *
  * A plugin is a shared library (Linux: `*.so`) placed in
  * `$XDG_CONFIG_HOME/bubblesub/scripts/`. bubblesub scans that directory on
@@ -13,10 +13,13 @@
  *   void     bubblesub_plugin_unload(const bs_host *host);        -- optional
  *   uint32_t bubblesub_plugin_abi_version(void);                  -- optional
  *
- * When `bubblesub_plugin_abi_version` is exported, the host checks it against
- * BUBBLESUB_PLUGIN_ABI_VERSION *before* calling anything else into the plugin
- * and skips plugins built for another version. Plugins that do not export it
- * are expected to check `host->abi_version` themselves (both are 1 today).
+ * When `bubblesub_plugin_abi_version` is exported, the host checks it
+ * *before* calling anything else into the plugin and skips plugins built for
+ * a version it does not support. Version 2 only appended `set_result` to
+ * `bs_host`, so the host still loads version 1 plugins (their view of
+ * `bs_host` is a prefix of the real one). Plugins that do not export the
+ * symbol are expected to check `host->abi_version` themselves; a plugin that
+ * calls `set_result` needs `host->abi_version >= 2`.
  *
  * `bubblesub_plugin_init` receives the host API and a registrar; it registers
  * its commands and menu items and returns 0 on success. A non-zero return (or
@@ -57,9 +60,9 @@ extern "C" {
 #endif
 
 /* Version of this ABI. A plugin returns its build-time value from
- * `bubblesub_plugin_abi_version`; the host refuses plugins built against a
- * different version. */
-#define BUBBLESUB_PLUGIN_ABI_VERSION 1u
+ * `bubblesub_plugin_abi_version`; the host refuses versions it does not
+ * support (it supports 1 and 2). */
+#define BUBBLESUB_PLUGIN_ABI_VERSION 2u
 
 /* ------------------------------------------------------------------------- */
 /* Types shared between the host and plugins                                 */
@@ -223,6 +226,11 @@ typedef struct bs_host {
     int (*arg_flag)(void *cmd_ctx, const char *dest);
     /* Records the message used by BS_RUN_ERROR / BS_RUN_UNAVAILABLE. */
     void (*fail)(void *cmd_ctx, const char *message);
+    /* Version 2. Sets the structured result of the command: `json` is a JSON
+     * object whose fields become the `result` that bubblesub-cli prints
+     * (fields of a second call are appended). Returns 0 on success, -1 when
+     * `json` is not a JSON object, -2 on out of memory. */
+    int (*set_result)(void *cmd_ctx, const char *json);
 } bs_host;
 
 /* Registration API handed to `bubblesub_plugin_init`. */

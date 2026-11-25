@@ -12,13 +12,18 @@ const api = @import("api");
 const sub_util = @import("sub_util.zig");
 
 /// `sub-set [-t|--target=selected] [--text] [--note] [--actor] [--style]
-/// [--comment] [--no-comment] [--layer] [-s|--start] [-e|--end] [--no-align]`.
+/// [--effect] [--comment] [--no-comment] [--layer] [--margin-left]
+/// [--margin-right] [--margin-vertical] [-s|--start] [-e|--end | --duration]
+/// [--no-align] [--literal]`.
 pub const sub_set: api.Command = .{
     .names = &.{"sub-set"},
+    .category = .edit,
+    .kind = .edit,
     .help_text = "Updates given subtitles parameters.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .flags = &.{ "-t", "--target" },
             .default = sub_util.default_target,
             .help = "subtitles to change",
@@ -27,6 +32,7 @@ pub const sub_set: api.Command = .{
         .{ .dest = "note", .flags = &.{"--note"}, .help = "new subtitles note" },
         .{ .dest = "actor", .flags = &.{"--actor"}, .help = "new subtitles actor" },
         .{ .dest = "style", .flags = &.{"--style"}, .help = "new subtitles style" },
+        .{ .dest = "effect", .flags = &.{"--effect"}, .help = "new subtitles effect" },
         .{
             .dest = "comment",
             .flags = &.{"--comment"},
@@ -39,16 +45,29 @@ pub const sub_set: api.Command = .{
             .action = .store_true,
             .help = "mark subtitles as a non-comment",
         },
-        .{ .dest = "layer", .flags = &.{"--layer"}, .help = "new subtitles layer" },
+        .{ .dest = "layer", .value_type = .int, .flags = &.{"--layer"}, .help = "new subtitles layer" },
+        .{ .dest = "margin_left", .value_type = .int, .flags = &.{"--margin-left"}, .help = "new left margin (0: the style's)" },
+        .{ .dest = "margin_right", .value_type = .int, .flags = &.{"--margin-right"}, .help = "new right margin (0: the style's)" },
+        .{ .dest = "margin_vertical", .value_type = .int, .flags = &.{"--margin-vertical"}, .help = "new vertical margin (0: the style's)" },
         .{
             .dest = "start",
+            .value_type = .time,
             .flags = &.{ "-s", "--start" },
             .help = "new subtitles start",
         },
         .{
             .dest = "end",
+            .value_type = .time,
             .flags = &.{ "-e", "--end" },
+            .group = 0,
             .help = "new subtitles end",
+        },
+        .{
+            .dest = "duration",
+            .value_type = .time,
+            .flags = &.{"--duration"},
+            .group = 0,
+            .help = "new subtitles duration, counted from the (new) start",
         },
         .{
             .dest = "no_align",
@@ -56,6 +75,22 @@ pub const sub_set: api.Command = .{
             .action = .store_true,
             .help = "don't realign subtitles to video frames",
         },
+        .{
+            .dest = "literal",
+            .flags = &.{"--literal"},
+            .action = .store_true,
+            .help = "take the text, note, actor and style as they are (no {text}-style fields)",
+        },
+    },
+    .groups = &.{.{}},
+    .help_text_extra = "The text, note, actor and style values may refer to the old values as {text}, {note}, " ++
+        "{actor} and {style} (write {{ and }} for braces); --literal takes them as they are, " ++
+        "which is simpler for ASS tags such as {\\i1}.",
+    .examples = &.{
+        .{ .cmdline = "sub-set -t 3 --text 'Hello there'", .help = "replace the text of line 3" },
+        .{ .cmdline = "sub-set -t 3 --literal --text '{\\i1}Hello{\\i0}'", .help = "text with ASS override tags" },
+        .{ .cmdline = "sub-set -t 2..4 --text '{text}\\N(laughs)'", .help = "append to the current text" },
+        .{ .cmdline = "sub-set -t 5 -s 61500 --duration 2000", .help = "retime line 5 to 1:01.500 for two seconds" },
     },
     .isEnabled = sub_util.targetEnabled,
     .run = runSet,
@@ -66,7 +101,15 @@ fn runSet(ctx: *api.Context) anyerror!void {
     if (subs.len == 0) return ctx.unavailable("nothing to update", .{});
 
     const align_frames = !ctx.flag("no_align");
+    const literal = ctx.flag("literal");
     const layer = try sub_util.intArg(ctx, "layer", "--layer");
+    const margin_left = try sub_util.intArg(ctx, "margin_left", "--margin-left");
+    const margin_right = try sub_util.intArg(ctx, "margin_right", "--margin-right");
+    const margin_vertical = try sub_util.intArg(ctx, "margin_vertical", "--margin-vertical");
+    const duration = try sub_util.ptsValue(ctx, "duration", 0, false);
+    if (duration) |value| {
+        if (value < 0) return ctx.fail("argument --duration: must not be negative", .{});
+    }
 
     var capture = ctx.api.undo.capture();
     defer _ = capture.end();
@@ -91,23 +134,30 @@ fn runSet(ctx: *api.Context) anyerror!void {
         if (try sub_util.ptsValue(ctx, "end", sub.end, align_frames)) |value| {
             sub.setEnd(value);
         }
+        if (duration) |value| {
+            sub.setEnd(try sub_util.alignToNearFrame(ctx, sub.start + value, align_frames));
+        }
 
         if (ctx.str("text")) |template| {
-            try sub.setText(try sub_util.formatTemplate(ctx, template, &params));
+            try sub.setText(if (literal) template else try sub_util.formatTemplate(ctx, template, &params));
         }
         if (ctx.str("note")) |template| {
-            try sub.setNote(try sub_util.formatTemplate(ctx, template, &params));
+            try sub.setNote(if (literal) template else try sub_util.formatTemplate(ctx, template, &params));
         }
         if (ctx.str("actor")) |template| {
-            try sub.setActor(try sub_util.formatTemplate(ctx, template, &params));
+            try sub.setActor(if (literal) template else try sub_util.formatTemplate(ctx, template, &params));
         }
         if (ctx.str("style")) |template| {
-            try sub.setStyleName(try sub_util.formatTemplate(ctx, template, &params));
+            try sub.setStyleName(if (literal) template else try sub_util.formatTemplate(ctx, template, &params));
         }
+        if (ctx.str("effect")) |effect| try sub.setEffect(effect);
 
         if (ctx.flag("comment")) sub.setComment(true);
         if (ctx.flag("no_comment")) sub.setComment(false);
         if (layer) |value| sub.setLayer(@intCast(value));
+        if (margin_left) |value| sub.setMarginLeft(@intCast(value));
+        if (margin_right) |value| sub.setMarginRight(@intCast(value));
+        if (margin_vertical) |value| sub.setMarginVertical(@intCast(value));
 
         sub.endUpdate();
     }

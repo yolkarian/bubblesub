@@ -48,6 +48,9 @@ pub const SubtitlesApi = struct {
     selection_to_commit: std.ArrayList(*ass.Event) = .empty,
     /// Whether the removal/removal-fix-up listeners are connected.
     watching_events: bool = false,
+    /// Incremented on every change of the document (events, styles, script
+    /// info): the CLI's `rev`, which lets a caller notice concurrent edits.
+    revision: u64 = 0,
 
     pub fn init(self: *SubtitlesApi, gpa: Allocator, io: Io, config: *cfg.Config) Allocator.Error!void {
         self.* = .{
@@ -57,10 +60,20 @@ pub const SubtitlesApi = struct {
             .ass_file = try ass.AssFile.init(gpa),
         };
         self.attachEvents();
+        self.ass_file.events.changed.connect(gpa, self, SubtitlesApi.bumpRevision) catch {};
+        self.ass_file.styles.changed.connect(gpa, self, SubtitlesApi.bumpRevision) catch {};
+        self.ass_file.script_info.changed.connect(gpa, self, SubtitlesApi.bumpRevision) catch {};
+    }
+
+    fn bumpRevision(self: *SubtitlesApi) void {
+        self.revision +%= 1;
     }
 
     pub fn deinit(self: *SubtitlesApi) void {
         self.detachEvents();
+        self.ass_file.events.changed.disconnect(self, SubtitlesApi.bumpRevision);
+        self.ass_file.styles.changed.disconnect(self, SubtitlesApi.bumpRevision);
+        self.ass_file.script_info.changed.disconnect(self, SubtitlesApi.bumpRevision);
         self.loaded.deinit(self.gpa);
         self.saved.deinit(self.gpa);
         self.selection_changed.deinit(self.gpa);
@@ -403,6 +416,15 @@ pub const SubtitlesApi = struct {
         var parsed = try ass.AssFile.parse(self.gpa, normalized, &self.diagnostic);
         defer parsed.deinit();
         try self.ass_file.replaceContents(&parsed);
+    }
+
+    /// Parses a serialized document (an undo snapshot, a CLI before-state)
+    /// into a detached file owned by `gpa`, with the same normalization as
+    /// [`restoreFromString`].
+    pub fn parseSnapshot(self: *SubtitlesApi, gpa: Allocator, text: []const u8) !ass.AssFile {
+        const normalized = try self.normalizeAssText(text);
+        defer self.gpa.free(normalized);
+        return ass.AssFile.parse(gpa, normalized, null);
     }
 
     /// Adds the default `Format:` line to the `[Events]` and `[V4+ Styles]`

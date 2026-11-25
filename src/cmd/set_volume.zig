@@ -11,9 +11,12 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const set_volume: api.Command = .{
     .names = &.{"set-volume"},
+    .category = .playback,
+    .kind = .state,
     .help_text = "Adjusts the video volume.",
     .args = &.{.{
         .dest = "expression",
+        .value_type = .expr,
         .help = "expression to calculate new volume",
     }},
     .run = run,

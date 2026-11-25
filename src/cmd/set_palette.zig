@@ -19,6 +19,8 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const set_theme: api.Command = .{
     .names = &.{"set-theme"},
+    .category = .gui,
+    .kind = .presentation,
     .help_text = "Changes the GUI color theme.",
     .args = &.{.{
         .dest = "theme_name",

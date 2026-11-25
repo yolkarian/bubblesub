@@ -17,14 +17,18 @@ fn run(ctx: *api.Context) anyerror!void {
 
 pub const video_pan: api.Command = .{
     .names = &.{"video-pan"},
+    .category = .video_view,
+    .kind = .state,
     .help_text = "Pans the video to specific position.",
     .args = &.{
         .{
             .dest = "expr_x",
+            .value_type = .expr,
             .help = "expr to calculate new pan x position",
         },
         .{
             .dest = "expr_y",
+            .value_type = .expr,
             .help = "expr to calculate new pan y position",
         },
     },

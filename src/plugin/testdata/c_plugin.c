@@ -36,7 +36,7 @@
 _Static_assert(sizeof(bs_event) == 80, "bs_event layout drifted");
 _Static_assert(sizeof(bs_arg) == 96, "bs_arg layout drifted");
 _Static_assert(sizeof(bs_command) == 88, "bs_command layout drifted");
-_Static_assert(sizeof(bs_host) == 232, "bs_host layout drifted");
+_Static_assert(sizeof(bs_host) == 240, "bs_host layout drifted");
 _Static_assert(sizeof(bs_registrar) == 24, "bs_registrar layout drifted");
 _Static_assert(sizeof(bs_group) == 4, "bs_group layout drifted");
 _Static_assert(sizeof(bs_log_level) == 4, "bs_log_level is an enum");
@@ -50,6 +50,7 @@ _Static_assert(offsetof(bs_event, is_comment) == 72, "bs_event.is_comment");
 _Static_assert(offsetof(bs_command, run) == 80, "bs_command.run");
 _Static_assert(offsetof(bs_host, event_count) == 32, "bs_host.event_count");
 _Static_assert(offsetof(bs_host, fail) == 224, "bs_host.fail");
+_Static_assert(offsetof(bs_host, set_result) == 232, "bs_host.set_result");
 _Static_assert(offsetof(bs_registrar, add_menu_item) == 16, "bs_registrar.add_menu_item");
 
 /* The ABI version this file was written against. */
@@ -266,6 +267,19 @@ static int c_test_report_run(const bs_host *host, void *cmd_ctx) {
 
     /* An unknown level must be logged as an error by the host, not crash. */
     host->log(host->ctx, 99, "c-test-report: bogus level");
+
+    /* Version 2: the structured result bubblesub-cli prints; something that
+     * is not a JSON object is refused. */
+    if (host->abi_version >= 2) {
+        char result[96];
+        snprintf(result, sizeof result, "{\"events\": %zu, \"selected\": %zu}", events, selected);
+        if (host->set_result(cmd_ctx, result) != 0) {
+            log_text(host, BS_LOG_ERROR, "c-test-report: set_result refused an object");
+        }
+        if (host->set_result(cmd_ctx, "[1, 2]") != -1) {
+            log_text(host, BS_LOG_ERROR, "c-test-report: set_result accepted an array");
+        }
+    }
 
     if (want_fail) return fail_with(host, cmd_ctx, "c-test-report: asked to fail");
     if (want_cancel) return (int)BS_RUN_CANCELED;

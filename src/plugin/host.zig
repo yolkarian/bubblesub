@@ -193,6 +193,7 @@ pub const Host = struct {
             .arg_str = hostArgStr,
             .arg_flag = hostArgFlag,
             .fail = hostFail,
+            .set_result = hostSetResult,
         };
         self.abi_registrar = .{
             .ctx = self,
@@ -429,11 +430,11 @@ pub const Host = struct {
 
         if (lib.lookup(abi.VersionFn, abi.version_symbol)) |version_fn| {
             const version = version_fn();
-            if (version != abi.ABI_VERSION) {
+            if (version < abi.oldest_abi_version or version > abi.ABI_VERSION) {
                 self.logLoadFailureFmt(
                     name,
-                    "unsupported plugin ABI version {d} (this build supports {d})",
-                    .{ version, abi.ABI_VERSION },
+                    "unsupported plugin ABI version {d} (this build supports {d} to {d})",
+                    .{ version, abi.oldest_abi_version, abi.ABI_VERSION },
                 );
                 return;
             }
@@ -1098,6 +1099,23 @@ fn hostFail(cmd_ctx: ?*anyopaque, message: [*:0]const u8) callconv(.c) void {
     // the message separately from the result it returns.
     ctx.message = std.fmt.allocPrint(ctx.arena, "{s}", .{std.mem.span(message)}) catch
         @as([]const u8, "out of memory");
+}
+
+/// `set_result`: the fields of a JSON object become the command's result.
+fn hostSetResult(cmd_ctx: ?*anyopaque, json: [*:0]const u8) callconv(.c) c_int {
+    const ctx: *api.Context = @ptrCast(@alignCast(cmd_ctx.?));
+    const value = std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, std.mem.span(json), .{}) catch |err| switch (err) {
+        error.OutOfMemory => return -2,
+        else => return -1,
+    };
+    if (value != .object) return -1;
+    const js = ctx.out() catch return -2;
+    var it = value.object.iterator();
+    while (it.next()) |entry| {
+        js.objectField(entry.key_ptr.*) catch return -2;
+        js.write(entry.value_ptr.*) catch return -2;
+    }
+    return 0;
 }
 
 // ---------------------------------------------------------------------------

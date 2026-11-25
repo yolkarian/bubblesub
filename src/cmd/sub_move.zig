@@ -1,7 +1,8 @@
 //! `sub-move` (port of `bubblesub/cmd/sub_move.py`).
 //!
-//! Moves the selected lines one position up or down, or asks for the target
-//! line through `api.gui.askMovePosition`. The moved lines are replaced by
+//! Moves the selected lines one position up or down, to a given line
+//! (`--to-line`), or asks for the target line through
+//! `api.gui.askMovePosition`. The moved lines are replaced by
 //! copies (`copy(sub)`), exactly like the Python code, so every moved line
 //! ends up at the end of the undo step's event list.
 
@@ -13,13 +14,16 @@ const util = @import("util");
 
 const sub_util = @import("sub_util.zig");
 
-/// `sub-move [-t|--target=selected] (--above|--below|--gui)`.
+/// `sub-move [-t|--target=selected] (--above|--below|--to-line|--gui)`.
 pub const sub_move: api.Command = .{
     .names = &.{"sub-move"},
+    .category = .edit,
+    .kind = .edit,
     .help_text = "Moves given subtitles around.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .flags = &.{ "-t", "--target" },
             .default = sub_util.default_target,
             .help = "subtitles to move",
@@ -38,6 +42,13 @@ pub const sub_move: api.Command = .{
             .action = .store_const,
             .const_value = "below",
             .help = "move subtitles down",
+            .group = 0,
+        },
+        .{
+            .dest = "to_line",
+            .value_type = .int,
+            .flags = &.{"--to-line"},
+            .help = "move subtitles so that the first one becomes this line",
             .group = 0,
         },
         .{
@@ -63,6 +74,12 @@ fn runMove(ctx: *api.Context) anyerror!void {
 
     var moved: std.ArrayListUnmanaged(*sub_util.Event) = .empty;
     defer moved.deinit(ctx.api.gpa);
+
+    if (try sub_util.intArg(ctx, "to_line", "--to-line")) |line| {
+        const total = ctx.api.subs.events().len();
+        if (line < 1 or line > total) return ctx.fail("argument --to-line: expected 1 to {d}, got {d}", .{ total, line });
+        return moveTo(ctx, indexes, @intCast(line - 1), &moved);
+    }
 
     const method = ctx.str("method") orelse "above";
     if (std.mem.eql(u8, method, "above")) {
@@ -153,7 +170,11 @@ fn moveTo(
     out: *std.ArrayListUnmanaged(*sub_util.Event),
 ) anyerror!void {
     const ranges = try util.makeRanges(ctx.arena, indexes, true);
-    return moveRangesTo(ctx.api.gpa, ctx.api.subs.events(), ranges, base_index, out);
+    // The position counts in the list without the moved lines: the last
+    // line of the file is as far down as they can go.
+    const events = ctx.api.subs.events();
+    const remaining = events.len() - indexes.len;
+    return moveRangesTo(ctx.api.gpa, events, ranges, @min(base_index, remaining), out);
 }
 
 /// The body of [`moveTo`] on a plain list, so the out-of-memory path is

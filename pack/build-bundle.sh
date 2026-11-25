@@ -15,6 +15,8 @@
 #      right-click the grid, its column headers and its rows, play a video
 #      and shut the editor down with SIGTERM; the Wayland host also checks
 #      that the editor is a native Wayland client, not an X11 one on XWayland.
+#      Every host also drives a headless session and the running GUI with
+#      bubblesub-cli.
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)

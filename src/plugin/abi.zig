@@ -1,4 +1,4 @@
-//! The bubblesub plugin ABI (version 1): the C-facing types shared by the
+//! The bubblesub plugin ABI (version 2): the C-facing types shared by the
 //! host and its plugins.
 //!
 //! A plugin is a shared library exporting `bubblesub_plugin_init` (and
@@ -34,8 +34,13 @@
 const std = @import("std");
 
 /// Version of the ABI below. Bumped whenever a struct layout or a function
-/// signature changes; the host refuses plugins built against another version.
-pub const ABI_VERSION: u32 = 1;
+/// signature changes; the host refuses versions outside
+/// `oldest_abi_version..ABI_VERSION`.
+pub const ABI_VERSION: u32 = 2;
+/// The oldest version the host still loads. Version 2 only appended
+/// `Host.set_result`, so a version 1 plugin's view of `Host` is a prefix of
+/// the real one.
+pub const oldest_abi_version: u32 = 1;
 
 /// Symbol a plugin must export: `int bubblesub_plugin_init(const bs_host *,
 /// const bs_registrar *)`.
@@ -227,6 +232,11 @@ pub const Host = extern struct {
     /// Records the message a `BS_RUN_ERROR` / `BS_RUN_UNAVAILABLE` result
     /// reports.
     fail: *const fn (cmd_ctx: ?*anyopaque, message: [*:0]const u8) callconv(.c) void,
+    /// Version 2. Sets the structured result of the command (what
+    /// `bubblesub-cli` prints as `result`): `json` must be a JSON object;
+    /// the fields of a second call are appended. 0 = ok, -1 = not a JSON
+    /// object, -2 = out of memory.
+    set_result: *const fn (cmd_ctx: ?*anyopaque, json: [*:0]const u8) callconv(.c) c_int,
 };
 
 /// Registration API passed to `bubblesub_plugin_init`.
@@ -270,7 +280,8 @@ pub const layout = struct {
 const testing = std.testing;
 
 test "ABI version and symbol names" {
-    try testing.expectEqual(@as(u32, 1), ABI_VERSION);
+    try testing.expectEqual(@as(u32, 2), ABI_VERSION);
+    try testing.expectEqual(@as(u32, 1), oldest_abi_version);
     try testing.expectEqualStrings("bubblesub_plugin_init", init_symbol);
     try testing.expectEqualStrings("bubblesub_plugin_unload", unload_symbol);
     try testing.expectEqualStrings("bubblesub_plugin_abi_version", version_symbol);
@@ -296,7 +307,10 @@ test "struct layouts are the ones the C header describes" {
     try testing.expectEqual(@as(usize, 80), layout.event_size);
     try testing.expectEqual(@as(usize, 96), layout.arg_size);
     try testing.expectEqual(@as(usize, 88), layout.command_size);
-    try testing.expectEqual(@as(usize, 232), layout.host_size);
+    try testing.expectEqual(@as(usize, 240), layout.host_size);
+    // Version 2 appended `set_result`; everything before it kept its place.
+    try testing.expectEqual(@as(usize, 224), @offsetOf(Host, "fail"));
+    try testing.expectEqual(@as(usize, 232), @offsetOf(Host, "set_result"));
     try testing.expectEqual(@as(usize, 24), layout.registrar_size);
     try testing.expectEqual(@as(usize, 4), layout.group_size);
 

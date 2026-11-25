@@ -17,10 +17,13 @@ const sub_util = @import("sub_util.zig");
 /// `sub-copy [-t|--target=selected] [-s|--subject=all]`.
 pub const sub_copy: api.Command = .{
     .names = &.{"sub-copy"},
+    .category = .select,
+    .kind = .state,
     .help_text = "Copies given subtitles to clipboard.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .flags = &.{ "-t", "--target" },
             .default = sub_util.default_target,
             .help = "subtitles to paste into",
@@ -91,10 +94,13 @@ fn joinTimes(ctx: *api.Context, subs: []const *sub_util.Event) ![]const u8 {
 /// `sub-paste [-o|--origin=selected] (--before|--after)`.
 pub const sub_paste: api.Command = .{
     .names = &.{"sub-paste"},
+    .category = .edit,
+    .kind = .edit,
     .help_text = "Pastes subtitles from clipboard.",
     .args = &.{
         .{
             .dest = "origin",
+            .value_type = .selection,
             .flags = &.{ "-o", "--origin" },
             .default = sub_util.default_target,
             .help = "where to paste the subtitles",
@@ -176,10 +182,13 @@ pub fn insertPasted(
 /// `sub-paste-into [-t|--target=selected] -s|--subject={text,notes,times}`.
 pub const sub_paste_into: api.Command = .{
     .names = &.{"sub-paste-into"},
+    .category = .edit,
+    .kind = .edit,
     .help_text = "Pastes text or times into the given subtitles.",
     .args = &.{
         .{
             .dest = "target",
+            .value_type = .selection,
             .flags = &.{ "-t", "--target" },
             .default = sub_util.default_target,
             .help = "subtitles to paste the subject into",

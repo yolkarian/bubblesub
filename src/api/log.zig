@@ -51,6 +51,23 @@ pub const LogEntry = struct {
     text: []const u8,
 };
 
+/// Collects the lines logged on the main thread while it is installed as
+/// `LogApi.capture`: the CLI returns them with the command's response.
+/// Debug lines and command echoes are left out.
+pub const Capture = struct {
+    arena: Allocator,
+    entries: std.ArrayList(LogEntry) = .empty,
+
+    fn add(self: *Capture, level: LogLevel, text: []const u8) void {
+        switch (level) {
+            .debug, .cmd_echo => return,
+            .err, .warning, .info => {},
+        }
+        const copy = self.arena.dupe(u8, text) catch return;
+        self.entries.append(self.arena, .{ .level = level, .text = copy }) catch {};
+    }
+};
+
 /// The logging API.
 pub const LogApi = struct {
     gpa: Allocator,
@@ -68,6 +85,8 @@ pub const LogApi = struct {
     /// copies.
     pending: std.ArrayListUnmanaged([]u8) = .empty,
     pending_mutex: Io.Mutex = .init,
+    /// Collector of the command run in progress (main thread only).
+    capture: ?*Capture = null,
 
     pub fn init(self: *LogApi, gpa: Allocator, io: Io, config: *cfg.Config, dispatcher: util.Dispatcher) void {
         self.* = .{
@@ -160,6 +179,7 @@ pub const LogApi = struct {
 
             if (on_main_thread) {
                 self.logged.emit(.{ .level = level, .text = line });
+                if (self.capture) |collector| collector.add(level, line);
             } else {
                 const owned = self.gpa.dupe(u8, line) catch continue;
                 if (!self.trackPending(owned)) {

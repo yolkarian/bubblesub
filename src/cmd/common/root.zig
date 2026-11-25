@@ -13,6 +13,7 @@ pub const bool_op = @import("bool.zig");
 pub const path = @import("path.zig");
 pub const pts = @import("pts.zig");
 pub const sub_selection = @import("sub_selection.zig");
+pub const json = @import("json.zig");
 
 pub const BooleanOperation = bool_op.BooleanOperation;
 pub const FancyPath = path.FancyPath;
@@ -27,6 +28,7 @@ test {
     _ = @import("path.zig");
     _ = @import("pts.zig");
     _ = @import("sub_selection.zig");
+    _ = @import("json.zig");
     _ = @import("test_util.zig");
     _ = @import("pts_test.zig");
     _ = @import("sub_selection_test.zig");

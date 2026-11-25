@@ -642,11 +642,12 @@ test "widget, view and theme commands talk to the GUI" {
     try h.run("set-theme system-light");
     try testing.expectEqualStrings("system-light", h.gui.theme.?);
 
-    // `quit` raises the application-level request.
+    // `quit` raises the application-level request, confirmed: the command
+    // itself dealt with the (absent) unsaved changes.
     var quit_requests: usize = 0;
     const Counter = struct {
-        fn onQuit(counter: *usize) void {
-            counter.* += 1;
+        fn onQuit(counter: *usize, request: api.gui.QuitRequest) void {
+            if (request.confirmed) counter.* += 1;
         }
     };
     try h.f.api.gui.request_quit.connect(testing.allocator, &quit_requests, Counter.onQuit);
