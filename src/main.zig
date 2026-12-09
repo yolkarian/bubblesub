@@ -405,6 +405,7 @@ fn initApp(state: *Startup, application: *c.GtkApplication) !void {
 
     c.gtk_window_present(@ptrCast(window.window));
     ui.themes.watchDesktop(ui.app.App.onDesktopChange, app);
+    if (builtin.os.tag == .macos) ui.macos.setDockIconOutsideBundle();
 
     // `api.cfg.opt.changed.connect(save_config)`.
     try state.api.cfg.opt.changed.connect(gpa, state, onOptionsChanged);

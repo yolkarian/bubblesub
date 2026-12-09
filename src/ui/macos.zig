@@ -19,6 +19,7 @@ extern fn CFStringCreateWithCString(?*const anyopaque, [*:0]const u8, u32) ?CFSt
 extern fn CFDictionaryCreate(?*const anyopaque, [*]const CFTypeRef, [*]const CFTypeRef, c_long, *const anyopaque, *const anyopaque) ?CFTypeRef;
 extern fn CFArrayCreate(?*const anyopaque, [*]const CFTypeRef, c_long, *const anyopaque) ?CFTypeRef;
 extern fn CFEqual(CFTypeRef, CFTypeRef) u8;
+extern fn CFDataCreate(?*const anyopaque, [*]const u8, c_long) ?CFTypeRef;
 extern fn CFRelease(CFTypeRef) void;
 extern const kCFBooleanTrue: CFTypeRef;
 extern const kCFTypeDictionaryKeyCallBacks: opaque {};
@@ -91,6 +92,26 @@ pub fn suppressEditMenuExtras() void {
 
 fn sharedApplication() Id {
     return send(SendNone)(objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+}
+
+/// The app icon (`bubblesub-icon-256.png` on a plate of the macOS icon
+/// grid); pack/macos/build-app.sh turns it into the bundle's `.icns`.
+const app_icon_png = @embedFile("assets/bubblesub-icon-macos.png");
+
+/// Gives an editor started outside the app bundle (a development build) the
+/// app icon in the Dock and the app switcher, which macOS otherwise draws as
+/// a folder. Inside the bundle its `.icns` is the icon already.
+pub fn setDockIconOutsideBundle() void {
+    const pool = objc_autoreleasePoolPush();
+    defer objc_autoreleasePoolPop(pool);
+    const bundle = send(SendNone)(objc_getClass("NSBundle"), sel_registerName("mainBundle"));
+    if (send(SendNone)(bundle, sel_registerName("bundleIdentifier")) != null) return;
+    const data = CFDataCreate(null, app_icon_png.ptr, app_icon_png.len) orelse return;
+    defer CFRelease(data);
+    const allocated = send(SendNone)(objc_getClass("NSImage"), sel_registerName("alloc"));
+    const image = send(SendOne)(allocated, sel_registerName("initWithData:"), data) orelse return;
+    defer _ = send(SendNone)(image, sel_registerName("release"));
+    _ = send(SendOne)(sharedApplication(), sel_registerName("setApplicationIconImage:"), image);
 }
 
 const aqua_name = "NSAppearanceNameAqua";

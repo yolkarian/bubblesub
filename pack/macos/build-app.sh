@@ -204,17 +204,17 @@ mkdir -p "$res/share/bubblesub/skill/bubblesub-cli"
 install -m644 "$repo/docs/skill/bubblesub-cli/SKILL.md" "$res/share/bubblesub/skill/bubblesub-cli/"
 install -m644 "$repo/LICENSE.md" "$res/"
 
-# The Dock and Finder icon, from the editor's own icon sizes.
+# The Dock and Finder icon: the macOS app icon (the editor's icon on a plate
+# of the macOS icon grid, which macOS 26 shows as it is rather than shrunk
+# onto a grey plate) in every size an .icns holds.
 iconset=$(mktemp -d)/bubblesub.iconset
 mkdir -p "$iconset"
-assets=$repo/src/ui/assets
-cp "$assets/bubblesub-icon-16.png" "$iconset/icon_16x16.png"
-cp "$assets/bubblesub-icon-32.png" "$iconset/icon_16x16@2x.png"
-cp "$assets/bubblesub-icon-32.png" "$iconset/icon_32x32.png"
-cp "$assets/bubblesub-icon-64.png" "$iconset/icon_32x32@2x.png"
-sips -z 128 128 "$assets/bubblesub-icon-256.png" --out "$iconset/icon_128x128.png" > /dev/null
-cp "$assets/bubblesub-icon-256.png" "$iconset/icon_128x128@2x.png"
-cp "$assets/bubblesub-icon-256.png" "$iconset/icon_256x256.png"
+for size in 16 32 128 256 512; do
+    sips -z $size $size "$repo/src/ui/assets/bubblesub-icon-macos.png" \
+        --out "$iconset/icon_${size}x${size}.png" > /dev/null
+    sips -z $((size * 2)) $((size * 2)) "$repo/src/ui/assets/bubblesub-icon-macos.png" \
+        --out "$iconset/icon_${size}x${size}@2x.png" > /dev/null
+done
 iconutil -c icns "$iconset" -o "$res/bubblesub.icns"
 rm -rf "$(dirname "$iconset")"
 
