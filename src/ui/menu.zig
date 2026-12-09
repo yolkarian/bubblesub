@@ -305,6 +305,9 @@ const Builder = struct {
     /// detailed action name the menu item refers to. Both the payload and the
     /// name are owned by the action, so they outlive this rebuild.
     fn addAction(self: *Builder, kind: ActionKind, payload: []const u8) Allocator.Error![]u8 {
+        // Everything that can fail comes first: once the action is in the
+        // map, its signal handler refers to `data`, which the list owns.
+        try self.actions.ensureUnusedCapacity(self.gpa, 1);
         const data = try self.gpa.create(ActionData);
         errdefer self.gpa.destroy(data);
         const owned = try self.gpa.dupe(u8, payload);
@@ -313,21 +316,20 @@ const Builder = struct {
         errdefer self.gpa.free(name);
         const name_z = try self.gpa.dupeSentinel(u8, name, 0);
         defer self.gpa.free(name_z);
+        const detailed = try std.fmt.allocPrint(self.arena, "{s}.{s}", .{ self.prefix, name });
 
-        const action = c.g_simple_action_new(name_z, null);
-        errdefer c.g_object_unref(@ptrCast(action));
         data.* = .{
             .owner = self.owner,
             .kind = kind,
             .payload = owned,
             .name = name,
         };
+        const action = c.g_simple_action_new(name_z, null);
         _ = gtk.connect(action, "activate", onActivate, data);
         c.g_action_map_add_action(self.map, @ptrCast(action));
         c.g_object_unref(@ptrCast(action));
-        try self.actions.append(self.gpa, data);
-
-        return std.fmt.allocPrint(self.arena, "{s}.{s}", .{ self.prefix, name });
+        self.actions.appendAssumeCapacity(data);
+        return detailed;
     }
 };
 

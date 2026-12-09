@@ -821,8 +821,8 @@ pub const VimTextEdit = struct {
             @ptrCast(provider),
             c.GTK_STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
-        // `add_provider` takes a reference; drop ours so only the context holds
-        // the provider, then keep the pointer for removal.
+        // The context takes its own reference; ours stays for the removal
+        // above and is dropped there or in `deinit`.
         self.font_provider = provider;
     }
 

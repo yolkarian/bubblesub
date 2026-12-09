@@ -88,8 +88,10 @@ pub fn columnId(column: ?model.Column) []const u8 {
 /// One grid column: the view column plus its persistence data.
 const GridColumn = struct {
     column: ?model.Column,
+    /// Owned reference (the view holds another), dropped in `destroy`.
     view_column: *c.GtkColumnViewColumn,
     hidden: bool = false,
+    /// Borrowed from `header_group`, which owns it.
     action: ?*c.GSimpleAction = null,
 };
 
@@ -265,6 +267,8 @@ pub const SubsGrid = struct {
         if (self.header_group) |group| c.g_object_unref(@ptrCast(group));
         self.rows_scratch.deinit(self.app.gpa);
         self.cells.deinit(self.app.gpa);
+        // `appendColumn` kept a reference to every column next to the view's.
+        for (self.columns.items) |grid_column| c.g_object_unref(@ptrCast(grid_column.view_column));
         self.columns.deinit(self.app.gpa);
         self.adapter.deinit();
         self.draw_arena.deinit();
@@ -334,6 +338,8 @@ pub const SubsGrid = struct {
             const action = c.g_simple_action_new_stateful(name_z, null, c.g_variant_new_boolean(gtk.TRUE)).?;
             _ = gtk.connect(action, "activate", onToggleColumnAction, self);
             c.g_action_map_add_action(@ptrCast(self.header_group), @ptrCast(action));
+            // The group holds the action from here on, and dies in `destroy`.
+            c.g_object_unref(@ptrCast(action));
             self.columns.items[index].action = action;
         }
 
@@ -348,9 +354,10 @@ pub const SubsGrid = struct {
             defer gpa.free(detailed);
             const detailed_z = try gtk.dupeZ(gpa, detailed);
             defer gpa.free(detailed_z);
-            // `g_menu_append_item` takes ownership of the item.
+            // `g_menu_append_item` copies the item's attributes.
             const item = c.g_menu_item_new(title_z, detailed_z).?;
             c.g_menu_append_item(header_menu, item);
+            c.g_object_unref(@ptrCast(item));
         }
         for (self.columns.items) |grid_column| {
             c.gtk_column_view_column_set_header_menu(grid_column.view_column, @ptrCast(@alignCast(header_menu)));
