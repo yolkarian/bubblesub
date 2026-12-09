@@ -3,7 +3,7 @@
 </p>
 
 <p align='center'>
-    Simple extensible ASS subtitle editor for Linux
+    Simple extensible ASS subtitle editor for Linux and macOS
     <br />
     <br />
     <a href="https://github.com/bubblesub/bubblesub/actions">
@@ -32,6 +32,9 @@
 - Everything is aligned to video frames
 - Style editor with realistic preview
 - Vim mode in the text editor (off by default, requires neovim 0.4+)
+- Light and dark themes; the default `system` theme follows the desktop's
+  dark mode as it switches (macOS, and desktops GTK 4.20+ reads it from); the
+  spectrogram keeps its black background in every theme
 - No bloat
 
 ## Screenshot
@@ -48,7 +51,8 @@
     - [`libass`](https://github.com/libass/libass)
     - `enchant-2` (spell checking)
     - `libepoxy` (OpenGL dispatch for the video preview)
-    - an SVG loader for GdkPixbuf (`librsvg`) for the symbolic icons
+    - an SVG loader for GdkPixbuf (`librsvg`) for the symbolic icons, and the
+      Adwaita icon theme where the desktop does not ship it (macOS)
     - [`libyaml`](https://pyyaml.org/wiki/LibYAML) (configuration files)
     - [`PCRE2`](https://www.pcre.org) (search and replace)
     - [`libsndfile`](https://libsndfile.github.io/libsndfile/) (audio samples)
@@ -66,6 +70,20 @@
       libenchant-2-dev libepoxy-dev librsvg2-common libyaml-dev libpcre2-dev \
       libsndfile1-dev libswscale-dev
   ```
+
+  On macOS (Apple Silicon), install everything with [Homebrew](https://brew.sh):
+
+  ```
+  brew install zig pkgconf gtk4 adwaita-icon-theme mpv ffms2 libass enchant \
+      libepoxy librsvg libyaml pcre2 libsndfile ffmpeg
+  ```
+
+  Spell checking goes through enchant: aspell (a dependency of Homebrew's
+  enchant) for English, the macOS spell checker (AppleSpell) for other
+  languages. The interface uses the programming font JetBrains Maple Mono
+  (JetBrains Mono with Chinese and Japanese) when it is installed, e.g. with
+  `brew install --cask font-jetbrains-maple-mono`, and Menlo otherwise.
+  `brew install neovim` for the Vim mode.
 
 - Clone the repository: `git clone https://github.com/bubblesub/bubblesub`
 - Enter its directory: `cd bubblesub`
@@ -125,6 +143,35 @@ database: GTK recolours symbolic SVG icons to the widget's foreground colour
 a desktop's own theme (Yaru, Papirus, Breeze) with that loader.
 `pack/README-portable.md` documents this and the rest of the layout.
 
+## macOS app
+
+`pack/macos/build-app.sh` (or `just macos-app`) builds `dist/bubblesub.app`
+and the disk image `dist/bubblesub-<version>-macos-arm64.dmg` from the
+Homebrew installation above. The bundle carries every library the editor
+loads outside the system (GTK, libmpv, ffms2, libass, FFmpeg, enchant…)
+with the load commands rewritten to point inside it, the GSettings schemas,
+the Adwaita icons, aspell's English dictionaries next to the AppleSpell
+provider, the UI font JetBrains Maple Mono (Medium and Bold of the release
+without ligatures, OFL-1.1; downloaded once into `~/.cache/bubblesub-pack`)
+and `bubblesub-cli` (`Contents/MacOS/bubblesub-cli`; a symlink to it on the
+`PATH` finds the bundled editor). The editor notices it runs from a bundle
+and points GLib, GTK and aspell at the bundled data.
+
+Before packing the image, `pack/macos/verify-app.sh` checks that no binary
+loads a library from outside the bundle or the system and that the
+signatures hold, then, with the Homebrew prefix, `/usr/local` and
+`/opt/local` made unreadable by `sandbox-exec`, drives a headless session
+on a generated video through the bundled `bubblesub-cli` (media, a
+screenshot with subtitles, audio levels, English and German spell checking,
+saving), starts the editor, edits it through `bubblesub-cli` and has it exit
+0 on `SIGTERM` with a clean log.
+
+The bundle runs on the build machine's macOS release and later (Zig targets
+the host's version, Homebrew's bottles its major release; the script writes
+it to `LSMinimumSystemVersion`), on the build machine's architecture. It is
+signed ad hoc, not notarized: on another Mac, open it the first time with
+right-click → Open, or run `xattr -dr com.apple.quarantine bubblesub.app`.
+
 ## Scripting: bubblesub-cli
 
 `bubblesub-cli` runs bubblesub's commands from the shell, against the GUI a
@@ -158,8 +205,9 @@ Unix socket and a JSON record each.
 
 [`docs/skill/bubblesub-cli/SKILL.md`](docs/skill/bubblesub-cli/SKILL.md) is
 the complete guide, written as an agent skill; `bubblesub-cli skill` prints the
-one matching the binary. The client is a static Linux executable without libc,
-so it runs on any distribution.
+one matching the binary. On Linux the client is a static executable without
+libc, so it runs on any distribution; on macOS it links libSystem, like every
+macOS program.
 
 ## Documentation
 
@@ -179,13 +227,17 @@ The plugin ABI is documented in
 #### Configuration and plugins
 
 - `$XDG_CONFIG_HOME/bubblesub/`: contains user configuration
+  (`~/.config/bubblesub/` when the variable is unset, macOS included)
     - `options.yaml`: general options
-    - `hotkeys.conf`: configurable user hotkeys
+    - `hotkeys.conf`: configurable user hotkeys (`Primary` is Ctrl on Linux
+      and Cmd on macOS)
     - `menu.conf`: configurable additional user menus
 - `$XDG_CONFIG_HOME/bubblesub/scripts`: contains user plugins
 - `$XDG_CACHE_HOME/bubblesub/`: used to cache time codes and such
+  (`~/.cache/bubblesub/` when unset)
 
-User plugins are shared libraries (`*.so`) exporting `bubblesub_plugin_init`.
+User plugins are shared libraries (`*.so`; `*.dylib` on macOS) exporting
+`bubblesub_plugin_init`.
 They are loaded in sorted file name order when the editor starts and whenever
 `reload-cmds` runs (menu: *Plugins → Reload plugins*), so a rebuilt plugin is
 picked up without restarting. A plugin that cannot be loaded (not a shared
@@ -194,8 +246,8 @@ library, missing `bubblesub_plugin_init`, a different ABI version, a failing
 and the remaining plugins still load.
 
 Each load maps a private copy of the file with a name the dynamic loader has
-never seen, so a rebuilt `.so` really replaces the running code (`dlopen` would
-otherwise return the handle of the copy loaded earlier). Unloading a plugin runs
+never seen, so a rebuilt library really replaces the running code (`dlopen`
+would otherwise return the handle of the copy loaded earlier). Unloading a plugin runs
 its `on_unload` hook, drops its commands and menu entries and frees everything
 the host copied out of it, but the library itself stays mapped until the program
 exits: unmapping code that may still be on the stack (a plugin command that ran
@@ -221,7 +273,7 @@ that can build a shared library:
   mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/bubblesub/scripts"
   cp zig-out/lib/libsub_swap.so \
      "${XDG_CONFIG_HOME:-$HOME/.config}/bubblesub/scripts/"
-  ```
+  # macOS: cp zig-out/lib/libsub_swap.dylib instead
 
 - a C plugin `#include`s `src/plugin/bubblesub_plugin.h` and is otherwise
   built like any other shared library (see
@@ -261,7 +313,7 @@ below rests on `util`.
 - Regenerate the documentation: `zig build docs`; the CLI skill:
   `zig build skill` (`zig build test` fails while it is stale)
 - Format: `zig fmt build.zig src examples`
-- Run the editor under a virtual X server:
+- Run the editor under a virtual X server (Linux; on macOS it runs as is):
 
   ```
   Xvfb :99 -screen 0 1600x1000x24 &

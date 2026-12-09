@@ -7,6 +7,7 @@
 //! the actual ABI rather than a mock.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -17,6 +18,8 @@ const fmt = @import("fmt");
 const util = @import("util");
 
 const abi = @import("abi.zig");
+/// Plugin file suffix of the target (`.so`, `.dylib` on macOS).
+const sfx = abi.file_suffix;
 const host_mod = @import("host.zig");
 const Host = host_mod.Host;
 
@@ -24,7 +27,7 @@ const options = @import("plugin_test_options");
 
 const ass = fmt.ass;
 
-/// Path of the compiled example plugin (`libsub_swap.so`).
+/// Path of the compiled example plugin (`libsub_swap.so`/`.dylib`).
 const example_plugin_path: []const u8 = options.example_plugin;
 /// Path of the main C test plugin.
 const c_plugin_path: []const u8 = options.c_plugin;
@@ -137,11 +140,11 @@ const Fixture = struct {
     }
 
     fn installExample(self: *Fixture) !void {
-        try self.install(example_plugin_path, "sub_swap.so");
+        try self.install(example_plugin_path, "sub_swap" ++ sfx);
     }
 
     fn installCPlugin(self: *Fixture) !void {
-        try self.install(c_plugin_path, "c_test_plugin.so");
+        try self.install(c_plugin_path, "c_test_plugin" ++ sfx);
     }
 
     /// Replaces the subtitles with `count` plain events holding `text`.
@@ -241,8 +244,8 @@ test "plugins load in sorted file name order" {
     defer f.deinit();
 
     // `zzz` sorts after `aaa`; the log records the scan order.
-    try f.install(example_plugin_path, "zzz.so");
-    try f.install(c_plugin_path, "aaa.so");
+    try f.install(example_plugin_path, "zzz" ++ sfx);
+    try f.install(c_plugin_path, "aaa" ++ sfx);
     f.host.?.reload();
 
     try testing.expectEqual(@as(usize, 2), f.host.?.pluginCount());
@@ -260,7 +263,7 @@ test "non-plugin files are ignored" {
 
     try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "notes.txt", .data = "hello" });
     try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "old.py", .data = "COMMANDS = []" });
-    try f.tmp.dir.createDirPath(testing.io, "subdir.so");
+    try f.tmp.dir.createDirPath(testing.io, "subdir" ++ sfx);
     f.sink.clear();
     f.host.?.reload();
 
@@ -567,7 +570,7 @@ test "reloading unloads the old plugins before loading the new ones" {
     try testing.expect(f.api.cmd.get("sub-swap-text-note") != null);
 
     // Replace the plugin with the C one: the example's commands vanish.
-    try f.tmp.dir.deleteFile(testing.io, "sub_swap.so");
+    try f.tmp.dir.deleteFile(testing.io, "sub_swap" ++ sfx);
     try f.installCPlugin();
     f.sink.clear();
 
@@ -695,15 +698,23 @@ test "a repeated reload request from a plugin command coalesces" {
 /// Number of private plugin copies (`<plugin>.bubblesub-load-<pid>-<n>`)
 /// mapped into the process right now.
 fn mappedPluginCopies() !usize {
-    // `std.posix.dl_iterate_phdr` cannot take an empty error set.
-    const Error = error{Unexpected};
     var count: usize = 0;
-    try std.posix.dl_iterate_phdr(&count, Error, struct {
-        fn callback(info: *std.posix.dl_phdr_info, _: usize, counter: *usize) Error!void {
-            const name = std.mem.span(info.name orelse return);
-            if (std.mem.indexOf(u8, name, ".bubblesub-load-") != null) counter.* += 1;
+    if (builtin.os.tag.isDarwin()) {
+        // dyld lists its images by index (no `dl_iterate_phdr` on Mach-O).
+        for (0..std.c._dyld_image_count()) |index| {
+            const name = std.mem.span(std.c._dyld_get_image_name(@intCast(index)));
+            if (std.mem.indexOf(u8, name, ".bubblesub-load-") != null) count += 1;
         }
-    }.callback);
+    } else {
+        // `std.posix.dl_iterate_phdr` cannot take an empty error set.
+        const Error = error{Unexpected};
+        try std.posix.dl_iterate_phdr(&count, Error, struct {
+            fn callback(info: *std.posix.dl_phdr_info, _: usize, counter: *usize) Error!void {
+                const name = std.mem.span(info.name orelse return);
+                if (std.mem.indexOf(u8, name, ".bubblesub-load-") != null) counter.* += 1;
+            }
+        }.callback);
+    }
     return count;
 }
 
@@ -741,7 +752,7 @@ test "a reload picks up a rebuilt plugin" {
     try testing.expect(f.api.cmd.get("sub-swap-text-note") != null);
     try testing.expect(f.api.cmd.get("c-test-upper") == null);
 
-    try f.tmp.dir.deleteFile(testing.io, "sub_swap.so");
+    try f.tmp.dir.deleteFile(testing.io, "sub_swap" ++ sfx);
     try f.installCPlugin();
     f.host.?.reload();
 
@@ -759,7 +770,7 @@ test "a missing init symbol is logged and skipped" {
     try f.init();
     defer f.deinit();
 
-    try f.install(no_init_path, "no_init.so");
+    try f.install(no_init_path, "no_init" ++ sfx);
     try f.installExample();
     f.sink.clear();
 
@@ -779,7 +790,7 @@ test "a foreign ABI version is logged and skipped without calling init" {
     try f.init();
     defer f.deinit();
 
-    try f.install(bad_version_path, "bad_version.so");
+    try f.install(bad_version_path, "bad_version" ++ sfx);
     f.sink.clear();
 
     f.host.?.reload();
@@ -797,7 +808,7 @@ test "a failing init rolls back its registrations" {
     try f.init();
     defer f.deinit();
 
-    try f.install(bad_init_path, "bad_init.so");
+    try f.install(bad_init_path, "bad_init" ++ sfx);
     f.sink.clear();
 
     f.host.?.reload();
@@ -816,7 +827,7 @@ test "an invalid command description is rejected by the host" {
     try f.init();
     defer f.deinit();
 
-    try f.install(bad_command_path, "bad_command.so");
+    try f.install(bad_command_path, "bad_command" ++ sfx);
     f.sink.clear();
 
     f.host.?.reload();
@@ -837,7 +848,7 @@ test "a file that is not a shared library is logged and skipped" {
     try f.init();
     defer f.deinit();
 
-    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "garbage.so", .data = "not an ELF file" });
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "garbage" ++ sfx, .data = "not a shared library" });
     f.sink.clear();
 
     f.host.?.reload();

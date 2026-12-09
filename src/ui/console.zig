@@ -332,9 +332,10 @@ pub const Console = struct {
     }
 
     /// Recreates the level tags after a theme change
-    /// (`ConsoleSyntaxHighlight.update_style_map`).
+    /// (`ConsoleSyntaxHighlight.update_style_map`). The tag table owns the
+    /// tags and a name can be created once, so an existing tag only gets its
+    /// new colour.
     fn updateStyleMap(self: *Console) !void {
-        const table = c.gtk_text_buffer_get_tag_table(self.buffer);
         const levels = [_]struct { name: []const u8, color: []const u8 }{
             .{ .name = "console-error", .color = "console/error" },
             .{ .name = "console-warning", .color = "console/warning" },
@@ -343,13 +344,9 @@ pub const Console = struct {
             .{ .name = "console-command", .color = "console/command" },
         };
         for (levels, 0..) |level, i| {
-            if (self.tags[i]) |tag| c.g_object_unref(@ptrCast(tag));
-            const tag = try self.createColorTag(level.name, level.color);
-            self.tags[i] = tag;
+            self.tags[i] = try self.colorTag(self.tags[i], level.name, level.color);
         }
-        if (self.timestamp_tag) |tag| c.g_object_unref(@ptrCast(tag));
-        self.timestamp_tag = try self.createColorTag("console-timestamp", "console/timestamp");
-        _ = table;
+        self.timestamp_tag = try self.colorTag(self.timestamp_tag, "console-timestamp", "console/timestamp");
 
         // Reapply the colours to the existing text.
         var start: c.GtkTextIter = undefined;
@@ -367,15 +364,21 @@ pub const Console = struct {
         }
     }
 
-    fn createColorTag(self: *Console, name: []const u8, palette_name: []const u8) !*c.GtkTextTag {
+    /// `existing` recoloured from the palette, or a new tag `name` in the
+    /// buffer's tag table (which owns it).
+    fn colorTag(self: *Console, existing: ?*c.GtkTextTag, name: []const u8, palette_name: []const u8) !*c.GtkTextTag {
         const gpa = self.app.gpa;
         const color = self.app.theme.color(palette_name) orelse themes.Color{ .red = 0, .green = 0, .blue = 0 };
-        const name_z = try gpa.dupeSentinel(u8, name, 0);
-        defer gpa.free(name_z);
         const css = try gpa.print("#{x:0>2}{x:0>2}{x:0>2}", .{ color.red, color.green, color.blue });
         defer gpa.free(css);
         const css_z = try gpa.dupeSentinel(u8, css, 0);
         defer gpa.free(css_z);
+        if (existing) |tag| {
+            c.g_object_set(@ptrCast(tag), "foreground", css_z.ptr, @as(?[*:0]const u8, null));
+            return tag;
+        }
+        const name_z = try gpa.dupeSentinel(u8, name, 0);
+        defer gpa.free(name_z);
         // `first_property_name`/value pairs, then a null name terminator.
         return c.gtk_text_buffer_create_tag(
             self.buffer,
@@ -598,7 +601,7 @@ fn onEntryKeyPressed(
     }
 }
 
-fn onVisibleChanged(_: ?*c.GObject, data: ?*anyopaque) callconv(.c) void {
+fn onVisibleChanged(_: ?*c.GObject, _: ?*c.GParamSpec, data: ?*anyopaque) callconv(.c) void {
     const self = gtk.cast(Console, data.?);
     self.updateStyleMap() catch {};
 }

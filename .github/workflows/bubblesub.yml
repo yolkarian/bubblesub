@@ -25,3 +25,29 @@ jobs:
       run: docker build . --target tests -t bubblesub-tests -f docker/Dockerfile
     - name: Run image
       run: docker run --rm bubblesub-tests
+
+  macos:
+
+    runs-on: macos-15
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install dependencies
+      run: |
+        brew install pkgconf gtk4 adwaita-icon-theme mpv ffms2 libass enchant \
+            libepoxy librsvg libyaml pcre2 libsndfile ffmpeg
+    - name: Install Zig
+      uses: mlugg/setup-zig@v2
+      with:
+        version: 0.17.0
+    - name: Run the tests
+      run: zig build test --test-timeout 300s
+    - name: Build the release binary
+      run: zig build -Doptimize=ReleaseSafe
+    - name: Smoke run
+      run: BUBBLESUB_BIN=zig-out/bin/bubblesub sh docker/smoke_test.sh
+    - name: Build and verify the app bundle
+      run: pack/macos/build-app.sh
+    - uses: actions/upload-artifact@v4
+      with:
+        name: bubblesub-macos-arm64
+        path: dist/*.dmg

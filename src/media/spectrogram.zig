@@ -1,6 +1,13 @@
 //! Pure math of the audio spectrogram, ported from
 //! `bubblesub/ui/audio/audio_preview.py` (`SpectrumWorker`,
-//! `_get_spectrogram_for_block_idx`, `_generate_color_table`).
+//! `_get_spectrogram_for_block_idx`).
+//!
+//! The block layout is the Python one; the picture is not. Each column is a
+//! Hann-windowed FFT in dBFS over a 120 dB range, painted with the
+//! `intensity` colour map on black, the defaults of ffmpeg's `showspectrum`.
+//! The Python program blended the window colour into the text colour over
+//! `log10(|X|·k + 1)`, which left ordinary speech (around −27 dBFS) at a few
+//! percent of the range, close to the background.
 //!
 //! Everything here is deterministic and free of GUI state so the GTK widget
 //! only has to paint the `u8` columns this module produces.
@@ -40,28 +47,37 @@ pub const Error = fft.Error || std.mem.Allocator.Error || error{
 /// are unavailable, and raises for unknown formats).
 pub const ColumnError = Error;
 
-/// `np.log10(x)` semantics for `x <= 0`: numpy returns `-inf` for zero and
-/// NaN for negatives; the code multiplies and clips afterwards, so both end up
-/// at the bottom of the colormap.
-///
-/// Kept as a scalar helper rather than `num.ops.log10`: that is the same
-/// numpy mapping, but it works on a whole `num.Array` and this loop needs one
-/// value per bin, interleaved with the gain multiply and the clip.
-fn log10(value: f64) f64 {
-    if (value <= 0) return -std.math.inf(f64);
-    return std.math.log10(value);
+/// Dynamic range of a column in dB: 0 dBFS is the top of the colour map,
+/// −120 dBFS and below its bottom (ffmpeg's `drange`).
+pub const dynamic_range_db: f64 = 120;
+
+/// The Hann window of a column (`0.5 − 0.5·cos(2πn/(N−1))`, ffmpeg's
+/// `hanning`).
+fn hannWindow() [window_size]f32 {
+    var window: [window_size]f32 = undefined;
+    const last: f64 = @floatFromInt(window_size - 1);
+    for (&window, 0..) |*slot, n| {
+        slot.* = @floatCast(0.5 - 0.5 * @cos(2.0 * std.math.pi * @as(f64, @floatFromInt(n)) / last));
+    }
+    return window;
 }
 
-/// The scale factor of the magnitude: `9 / sqrt(2 * (2 << DERIVATION_SIZE))`.
-pub fn scaleFactor() f64 {
-    return 9.0 / @sqrt(2.0 * @as(f64, @floatFromInt(window_size)));
+/// `1 / Σw²`: turns a bin magnitude of the windowed FFT into a level where a
+/// full-scale sine sits a few dB under 0 dBFS (ffmpeg's `win_scale²`).
+fn windowNorm(window: []const f32) f64 {
+    var sum: f64 = 0;
+    for (window) |w| sum += @as(f64, w) * w;
+    return 1.0 / sum;
 }
 
-/// Multiply the magnitude by this to map it to the 0..255 colour range:
-/// `int(255 * volume / 100)` — Python truncates the playpack volume
-/// percentage to an integer before scaling.
-pub fn volumeScale(volume_percent: f64) f64 {
-    return @floatFromInt(@as(i64, @intFromFloat(255.0 * volume_percent / 100.0)));
+/// The colour map position (0..1) of a normalized bin magnitude, with the
+/// playback volume applied as a gain: `(drange + 20·log10(m·volume)) /
+/// drange`, clipped.
+fn intensity(normalized_magnitude: f64, volume_gain: f64) f64 {
+    const level = normalized_magnitude * volume_gain;
+    if (!(level > 0)) return 0;
+    const position = (dynamic_range_db + 20.0 * std.math.log10(level)) / dynamic_range_db;
+    return std.math.clamp(position, 0.0, 1.0);
 }
 
 /// One block index for a sample position: `sample // 2**DERIVATION_DISTANCE`.
@@ -111,9 +127,10 @@ pub fn firstSample(block_idx: i64, sample_rate: u32, video_first_timecode: ?i64)
 /// Convert interleaved samples to mono by channel mean — `np.mean(samples,
 /// axis=1)` — and normalize them the way the Python code does.
 ///
-/// `raw` holds `count * channel_count` interleaved samples in `format`;
-/// `mono` must have room for `count` values. The scale factors are the odd
-/// Python ones: s16 is divided by 32768 but s32 by 4294967296.
+/// `raw` holds `count * channel_count` interleaved samples in `format`, at
+/// any address (the samples are read unaligned, so a byte buffer from an
+/// arena works); `mono` must have room for `count` values. The scale factors
+/// are the odd Python ones: s16 is divided by 32768 but s32 by 4294967296.
 pub fn toMono(
     format: ffms.SampleFormat,
     channel_count: u16,
@@ -140,7 +157,7 @@ pub fn toMono(
 
     switch (format) {
         .s16 => {
-            const samples: []const i16 = @alignCast(std.mem.bytesAsSlice(i16, raw));
+            const samples = std.mem.bytesAsSlice(i16, raw);
             for (mono[0..count], 0..) |*dst, i| {
                 var sum: f64 = 0;
                 for (0..channels) |c| sum += @floatFromInt(samples[i * channels + c]);
@@ -148,7 +165,7 @@ pub fn toMono(
             }
         },
         .s32 => {
-            const samples: []const i32 = @alignCast(std.mem.bytesAsSlice(i32, raw));
+            const samples = std.mem.bytesAsSlice(i32, raw);
             for (mono[0..count], 0..) |*dst, i| {
                 var sum: f64 = 0;
                 for (0..channels) |c| sum += @floatFromInt(samples[i * channels + c]);
@@ -156,7 +173,7 @@ pub fn toMono(
             }
         },
         .flt => {
-            const samples: []const f32 = @alignCast(std.mem.bytesAsSlice(f32, raw));
+            const samples = std.mem.bytesAsSlice(f32, raw);
             for (mono[0..count], 0..) |*dst, i| {
                 var sum: f64 = 0;
                 for (0..channels) |c| sum += samples[i * channels + c];
@@ -164,7 +181,7 @@ pub fn toMono(
             }
         },
         .dbl => {
-            const samples: []const f64 = @alignCast(std.mem.bytesAsSlice(f64, raw));
+            const samples = std.mem.bytesAsSlice(f64, raw);
             for (mono[0..count], 0..) |*dst, i| {
                 var sum: f64 = 0;
                 for (0..channels) |c| sum += samples[i * channels + c];
@@ -177,13 +194,20 @@ pub fn toMono(
 
 /// The reusable transform of one spectrogram worker — its input and spectrum
 /// arrays, kept alive across columns exactly like the Python worker's
-/// `self._input`/`self._output`.
+/// `self._input`/`self._output` — and the window applied to the input.
 pub const Workspace = struct {
     transform: fft.Transform,
+    window: [window_size]f32,
+    window_norm: f64,
 
     /// Allocates the `window_size`-sample input samples once.
     pub fn init(gpa: Allocator) fft.Error!Workspace {
-        return .{ .transform = try fft.Transform.init(gpa, window_size) };
+        const window = hannWindow();
+        return .{
+            .transform = try fft.Transform.init(gpa, window_size),
+            .window = window,
+            .window_norm = windowNorm(&window),
+        };
     }
 
     pub fn deinit(self: *Workspace) void {
@@ -198,7 +222,11 @@ pub const Workspace = struct {
 /// than `window_size` near the end of the stream: the rest is zero-padded, as
 /// `self._input[0:len(samples)] = samples` leaves the stale tail of the
 /// reused buffer untouched in Python — see [`columnWithStaleTail`] for that
-/// behaviour). `volume_percent` is `api.playback.volume` (100 = unity).
+/// behaviour). `volume_percent` is `api.playback.volume` (100 = unity): a
+/// gain, so a quieter playback paints a darker spectrogram.
+///
+/// Every value is the [`palette`] index of its bin: 0 is −120 dBFS or less,
+/// 255 is 0 dBFS or more.
 ///
 /// The returned column is `(1 << DERIVATION_SIZE) + 1` bytes, low frequencies
 /// last (`np.flip`).
@@ -227,27 +255,21 @@ pub fn columnWithStaleTail(
     const count = @min(mono.len, window_size);
     const input = workspace.transform.inputSamples();
     if (zero_pad) @memset(input[count..], 0);
-    for (input[0..count], mono[0..count]) |*dst, sample| dst.* = sample;
+    for (input[0..count], mono[0..count], workspace.window[0..count]) |*dst, sample, w| dst.* = sample * w;
 
     try workspace.transform.execute();
 
-    const scale = scaleFactor();
-    const gain = volumeScale(volume_percent);
-
+    const volume_gain = @max(volume_percent, 0) / 100.0;
     var out: [column_height]u8 = undefined;
     for (0..column_height) |i| {
-        const magnitude = fft.magnitude(workspace.transform.bins()[i]);
-        var value = log10(magnitude * scale + 1.0) * gain;
-        if (!(value > 0)) value = 0; // also maps NaN/-inf to 0
-        const clipped = @min(value, 255.0);
+        const magnitude = fft.magnitude(workspace.transform.bins()[i]) * workspace.window_norm;
         // `np.flip(out, axis=0)`: bin 0 (DC) ends up at the bottom.
-        out[column_height - 1 - i] = @intFromFloat(clipped);
+        out[column_height - 1 - i] = @intFromFloat(@round(intensity(magnitude, volume_gain) * 255.0));
     }
     return out;
 }
 
-/// One colour of the spectrogram: `qRgb(...)` from `blend_colors`, i.e. a
-/// packed `0xRRGGBB` value.
+/// One colour of the spectrogram, packed `0x00RRGGBB` (cairo's `RGB24`).
 pub const Rgb = packed struct(u32) {
     blue: u8 = 0,
     green: u8 = 0,
@@ -259,45 +281,53 @@ pub const Rgb = packed struct(u32) {
     }
 };
 
-/// Port of `ui/util.py`'s `blend_colors`:
-///
-/// ```python
-/// qRgb(
-///     int(color1.red()   * (1 - ratio) + color2.red()   * ratio),
-///     int(color1.green() * (1 - ratio) + color2.green() * ratio),
-///     int(color1.blue()  * (1 - ratio) + color2.blue()  * ratio),
-/// )
-/// ```
-///
-/// Note Python truncates toward zero (`int()`), so the result is always in
-/// `0..255` for ratio in `0..1`.
-pub fn blendColors(color1: Rgb, color2: Rgb, ratio: f64) Rgb {
-    const inv = 1.0 - ratio;
+/// The colour of every column value: ffmpeg `showspectrum`'s `intensity`
+/// map, black through blue, purple, red and yellow to white. It does not
+/// follow the theme.
+pub const palette: [256]Rgb = blk: {
+    @setEvalBranchQuota(20_000);
+    var table: [256]Rgb = undefined;
+    for (&table, 0..) |*entry, i| entry.* = intensityColor(@as(f64, @floatFromInt(i)) / 255.0);
+    break :blk table;
+};
+
+/// A stop of the `intensity` map: position `a`, luma `y` and chroma `u`/`v`
+/// in the units of ffmpeg's `color_table`.
+const Stop = struct { a: f64, y: f64, u: f64, v: f64 };
+
+const intensity_stops = [_]Stop{
+    .{ .a = 0, .y = 0, .u = 0, .v = 0 },
+    .{ .a = 0.13, .y = 0.03587126228984074, .u = 0.1573300977624594, .v = -0.02548747583751842 },
+    .{ .a = 0.30, .y = 0.18572281794568020, .u = 0.1772436246393981, .v = 0.17475554840414750 },
+    .{ .a = 0.60, .y = 0.28184980583656130, .u = -0.1593064119945782, .v = 0.47132074554608920 },
+    .{ .a = 0.73, .y = 0.65830621175547810, .u = -0.3716070802232764, .v = 0.24352759331252930 },
+    .{ .a = 0.78, .y = 0.76318535758242900, .u = -0.4307467689263783, .v = 0.16866496622310430 },
+    .{ .a = 0.91, .y = 0.95336363636363640, .u = -0.2045454545454546, .v = 0.03313636363636363 },
+    .{ .a = 1, .y = 1, .u = 0, .v = 0 },
+};
+
+/// `pick_color` for one channel: interpolate the stops, scale them like
+/// ffmpeg's plot (Y·256, 127.5 + U·256, 127.5 + V·256, each clipped to a
+/// byte), then convert the full-range BT.601 YCbCr to RGB.
+fn intensityColor(a: f64) Rgb {
+    var i: usize = 1;
+    while (i < intensity_stops.len - 1 and intensity_stops[i].a < a) : (i += 1) {}
+    const lo = intensity_stops[i - 1];
+    const hi = intensity_stops[i];
+    const t = if (a <= lo.a) 0 else if (a >= hi.a) 1 else (a - lo.a) / (hi.a - lo.a);
+    const y = byte(256.0 * (lo.y + (hi.y - lo.y) * t));
+    const cb = byte(127.5 + 256.0 * (lo.u + (hi.u - lo.u) * t)) - 128.0;
+    const cr = byte(127.5 + 256.0 * (lo.v + (hi.v - lo.v) * t)) - 128.0;
     return .{
-        .red = truncateChannel(@as(f64, @floatFromInt(color1.red)) * inv +
-            @as(f64, @floatFromInt(color2.red)) * ratio),
-        .green = truncateChannel(@as(f64, @floatFromInt(color1.green)) * inv +
-            @as(f64, @floatFromInt(color2.green)) * ratio),
-        .blue = truncateChannel(@as(f64, @floatFromInt(color1.blue)) * inv +
-            @as(f64, @floatFromInt(color2.blue)) * ratio),
+        .red = @intFromFloat(byte(y + 1.402 * cr)),
+        .green = @intFromFloat(byte(y - 0.344136 * cb - 0.714136 * cr)),
+        .blue = @intFromFloat(byte(y + 1.772 * cb)),
     };
 }
 
-fn truncateChannel(value: f64) u8 {
-    if (!(value > 0)) return 0;
-    if (value >= 255.0) return 255;
-    return @intFromFloat(value);
-}
-
-/// `_generate_color_table`: 256 colours interpolating from the window colour
-/// (`window`) to the text colour (`text`) — the spectrogram's 0..255 intensity
-/// colormap. The Python code builds this list on every palette change.
-pub fn generateColorTable(window: Rgb, text: Rgb) [256]Rgb {
-    var table: [256]Rgb = undefined;
-    for (&table, 0..) |*entry, i| {
-        entry.* = blendColors(window, text, @as(f64, @floatFromInt(i)) / 255.0);
-    }
-    return table;
+/// Rounded and clipped to 0..255.
+fn byte(value: f64) f64 {
+    return @round(std.math.clamp(value, 0.0, 255.0));
 }
 
 /// Pack 8-bit channels into the `qRgb` layout (`0xRRGGBB`).
@@ -407,6 +437,18 @@ test "toMono averages channels and normalizes like python" {
     try testing.expectError(error.UnknownSampleFormat, toMono(.u8, 1, &raw_u8, &mono));
 }
 
+test "toMono reads samples from an unaligned buffer" {
+    // `render-spectrogram` decodes into a byte buffer from an arena, which
+    // can start at any address.
+    var bytes: [1 + 2 * @sizeOf(f64)]u8 align(8) = undefined;
+    const values = [_]f64{ 0.5, -0.25 };
+    @memcpy(bytes[1..], std.mem.sliceAsBytes(&values));
+    var mono: [2]f32 = undefined;
+    try toMono(.dbl, 1, bytes[1..], &mono);
+    try testing.expectEqual(@as(f32, 0.5), mono[0]);
+    try testing.expectEqual(@as(f32, -0.25), mono[1]);
+}
+
 test "column of silence is all zero" {
     var workspace = try Workspace.init(testing.allocator);
     defer workspace.deinit();
@@ -441,9 +483,33 @@ test "column of a pure sine peaks at the expected bin" {
     }
     try testing.expect(col[row] > 100);
 
-    // Volume scales the whole column linearly (before clipping).
+    // Volume is a gain: half the volume is 6 dB, 255·6.02/120 ≈ 13 steps less.
     const half = try column(&workspace, &mono, 50);
-    try testing.expectApproxEqAbs(@as(f64, @as(f64, @floatFromInt(col[row])) / 2.0), @as(f64, @floatFromInt(half[row])), 1.0);
+    try testing.expectApproxEqAbs(@as(f64, @floatFromInt(col[row])) - 12.8, @as(f64, @floatFromInt(half[row])), 1.0);
+}
+
+test "column levels are dBFS over a 120 dB range" {
+    var workspace = try Workspace.init(testing.allocator);
+    defer workspace.deinit();
+    const bin: usize = 64;
+    const row = column_height - 1 - bin;
+    var mono: [window_size]f32 = undefined;
+
+    // A full-scale sine on a bin peaks 3.5 dB under 0 dBFS (Hann window,
+    // ffmpeg's normalization): 255·(120 − 3.5)/120 ≈ 248. At −60 dBFS it
+    // sits at the middle of the map.
+    const cases = [_]struct { amplitude: f64, expected: f64 }{
+        .{ .amplitude = 1.0, .expected = 247.5 },
+        .{ .amplitude = 0.001, .expected = 120.0 },
+    };
+    for (cases) |case| {
+        for (&mono, 0..) |*slot, i| {
+            slot.* = @floatCast(case.amplitude * @sin(2.0 * std.math.pi * @as(f64, @floatFromInt(bin * i)) /
+                @as(f64, @floatFromInt(window_size))));
+        }
+        const col = try column(&workspace, &mono, 100);
+        try testing.expectApproxEqAbs(case.expected, @as(f64, @floatFromInt(col[row])), 1.5);
+    }
 }
 
 test "column clips at 255" {
@@ -483,22 +549,19 @@ test "stale tail influences a short block" {
     try testing.expectEqual(@as(usize, 0), clean_energy);
 }
 
-test "blend colors and color table" {
-    const black = rgb(0, 0, 0);
-    const white = rgb(255, 255, 255);
+test "the palette runs from black through red to white" {
+    try testing.expectEqual(rgb(0, 0, 0), palette[0]);
+    try testing.expectEqual(rgb(255, 255, 255), palette[255]);
+    // The 0.6 stop of ffmpeg's map is a saturated red.
+    const red = palette[153];
+    try testing.expect(red.red > 200 and red.green < 40 and red.blue < 60);
+    // Quiet levels are a dark blue, not grey.
+    const quiet = palette[33];
+    try testing.expect(quiet.blue > quiet.red and quiet.blue > quiet.green and quiet.blue > 40);
+}
 
-    try testing.expectEqual(black, blendColors(black, white, 0));
-    try testing.expectEqual(white, blendColors(black, white, 1));
-    try testing.expectEqual(rgb(127, 127, 127), blendColors(black, white, 0.5));
-
-    // Python truncates: 0.999 * 255 = 254.7 -> 254.
-    try testing.expectEqual(rgb(254, 254, 254), blendColors(black, white, 0.999));
-
-    const table = generateColorTable(rgb(10, 20, 30), rgb(200, 210, 220));
-    try testing.expectEqual(@as(usize, 256), table.len);
-    try testing.expectEqual(rgb(10, 20, 30), table[0]);
-    try testing.expectEqual(rgb(200, 210, 220), table[255]);
-    try testing.expectEqual(rgb(105, 115, 125), table[128]);
+test "colours pack in cairo's RGB24 byte order" {
+    try testing.expectEqual(@as(u32, 0x00112233), rgb(0x11, 0x22, 0x33).int());
 }
 
 test "lookup column falls back to the nearest lower cached block" {

@@ -569,7 +569,7 @@ pub const AudioPreview = struct {
     }
 
     fn numberFont() painter.FontSpec {
-        return .{ .family = "Sans", .points = number_font_points };
+        return .{ .family = painter.labelFamily(), .points = number_font_points };
     }
 
     fn onDraw(area: [*c]c.GtkDrawingArea, cr: ?*c.cairo_t, width: c_int, height: c_int, data: ?*anyopaque) callconv(.c) void {
@@ -617,7 +617,7 @@ pub const AudioPreview = struct {
             const is_selected = std.mem.indexOfScalar(usize, selection, index) != null;
             var number_buf: [16]u8 = undefined;
             const number = std.fmt.bufPrint(&number_buf, "{d}", .{event.number()}) catch "";
-            const text_width = painter.textWidth(gpa, cr, number);
+            const text_width = painter.textWidth(cr, number);
 
             self.rects.append(gpa, SubtitleRect.init(
                 event,
@@ -629,24 +629,6 @@ pub const AudioPreview = struct {
                 is_selected,
             )) catch return;
         }
-    }
-
-    /// `_generate_color_table`: 256 blends from the window colour to the text
-    /// colour, packed as `CAIRO_FORMAT_RGB24` pixels.
-    fn colorTable(self: *Self) [256]u32 {
-        const window_color = base.windowColor(self.area);
-        const text_color = base.textColor(self.area);
-        var table: [256]u32 = undefined;
-        for (&table, 0..) |*entry, i| {
-            const ratio = @as(f64, @floatFromInt(i)) / 255.0;
-            entry.* = packRgb(.{
-                .r = window_color.r * (1.0 - ratio) + text_color.r * ratio,
-                .g = window_color.g * (1.0 - ratio) + text_color.g * ratio,
-                .b = window_color.b * (1.0 - ratio) + text_color.b * ratio,
-                .a = 1,
-            });
-        }
-        return table;
     }
 
     /// `_draw_spectrogram`.
@@ -679,12 +661,13 @@ pub const AudioPreview = struct {
         }
         if (self.pixels.len == 0) return;
 
-        const table = self.colorTable();
+        // Black background and ffmpeg's `intensity` map, whatever the theme.
+        const table = &spectrogram.palette;
         var column: Column = @splat(0);
         for (blocks, 0..) |block_idx, x| {
             const found = self.cache.lookup(block_idx, &column);
             for (0..spectrogram.column_height) |row| {
-                self.pixels[row * width + x] = if (found) table[column[row]] else table[0];
+                self.pixels[row * width + x] = (if (found) table[column[row]] else table[0]).int();
             }
         }
 
@@ -756,7 +739,7 @@ pub const AudioPreview = struct {
 
             if (rect.label_is_visible) {
                 base.setSource(cr, self.sprite(prefix, "label-text"));
-                painter.drawText(gpa, cr, rect.labelTextX(), rect.labelTextY() + rect.text_height, rect.labelText());
+                painter.drawText(cr, rect.labelTextX(), rect.labelTextY() + rect.text_height, rect.labelText());
             }
         }
 
@@ -772,7 +755,6 @@ pub const AudioPreview = struct {
 
             base.setSource(cr, self.sprite(prefix, "sub-text"));
             painter.drawWrappedText(
-                gpa,
                 cr,
                 replaced,
                 rect.label_x2 + text_margin,
@@ -1098,14 +1080,6 @@ fn bottomInset(bottom_line: bool) f64 {
     return if (bottom_line) 1.0 else 0.0;
 }
 
-/// `QColor` → `0x00RRGGBB` for a `CAIRO_FORMAT_RGB24` surface.
-pub fn packRgb(color: base.Rgba) u32 {
-    const r: u32 = @intFromFloat(@round(std.math.clamp(color.r, 0, 1) * 255.0));
-    const g: u32 = @intFromFloat(@round(std.math.clamp(color.g, 0, 1) * 255.0));
-    const b: u32 = @intFromFloat(@round(std.math.clamp(color.b, 0, 1) * 255.0));
-    return (r << 16) | (g << 8) | b;
-}
-
 /// Whether `widget`, one of its children or one of its ancestors owns the
 /// keyboard focus (`self.parent().hasFocus()` for the selection colours: the
 /// focused widget may be the drawing area or the panel that contains it).
@@ -1306,16 +1280,6 @@ test "subtitle rectangles size their label from the text" {
     const swapped = SubtitleRect.init(event, 200, 100, 50, 5, 5, false);
     try testing.expectEqual(@as(f64, 100), swapped.x1);
     try testing.expectEqual(@as(f64, 200), swapped.x2);
-}
-
-test "rgb packing matches cairo's byte order" {
-    try testing.expectEqual(@as(u32, 0x00112233), packRgb(.{
-        .r = @as(f64, 0x11) / 255.0,
-        .g = @as(f64, 0x22) / 255.0,
-        .b = @as(f64, 0x33) / 255.0,
-    }));
-    try testing.expectEqual(@as(u32, 0), packRgb(.{ .r = 0, .g = 0, .b = 0 }));
-    try testing.expectEqual(@as(u32, 0x00FFFFFF), packRgb(.{ .r = 1, .g = 1, .b = 1 }));
 }
 
 /// The spectrogram worker over a real `Api`: the queue is driven by hand (the

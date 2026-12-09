@@ -5,15 +5,19 @@
 //! grid). Here a theme is a palette plus a GTK CSS snippet; panels read the
 //! palette through `Theme.color` to draw themselves.
 //!
-//! Two of the four themes follow the desktop's dark/light preference, like
-//! `SystemLightTheme`/`SystemDarkTheme` did with the Qt style; they reuse the
-//! palettes of the fixed themes.
+//! Three of the five themes keep GTK's own styling, like `SystemLightTheme`/
+//! `SystemDarkTheme` kept the Qt style; they reuse the palettes of the fixed
+//! themes. `system-light` and `system-dark` pick light or dark themselves,
+//! `system` (an addition of the port) follows the desktop's dark mode, live:
+//! macOS's appearance, or the colour scheme GTK 4.20+ reads from the desktop.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
 const gtk = @import("gtk.zig");
 const c = gtk.c;
+const macos = @import("macos.zig");
 
 /// An 8-bit-per-channel colour with the alpha channel the Python palettes
 /// carry (`#RRGGBBAA`).
@@ -60,6 +64,7 @@ pub const PaletteEntry = struct { name: []const u8, value: []const u8 };
 pub const ThemeKind = enum {
     dark,
     light,
+    system,
     system_light,
     system_dark,
 
@@ -68,6 +73,7 @@ pub const ThemeKind = enum {
         return switch (self) {
             .dark => "dark",
             .light => "light",
+            .system => "system",
             .system_light => "system-light",
             .system_dark => "system-dark",
         };
@@ -78,6 +84,7 @@ pub const ThemeKind = enum {
         return switch (self) {
             .dark => "dark",
             .light => "light",
+            .system => "system (follows dark mode)",
             .system_light => "system (with light icons)",
             .system_dark => "system (with dark icons)",
         };
@@ -86,28 +93,26 @@ pub const ThemeKind = enum {
     pub fn fromName(text: []const u8) ?ThemeKind {
         if (std.mem.eql(u8, text, "dark")) return .dark;
         if (std.mem.eql(u8, text, "light")) return .light;
+        if (std.mem.eql(u8, text, "system")) return .system;
         if (std.mem.eql(u8, text, "system-light")) return .system_light;
         if (std.mem.eql(u8, text, "system-dark")) return .system_dark;
         return null;
     }
 
-    /// The palette this theme paints with (`SystemLightTheme` reuses the
-    /// light palette and `SystemDarkTheme` the dark one).
-    pub fn palette(self: ThemeKind) []const PaletteEntry {
+    /// Whether the theme is dark (`SystemLightTheme` reuses the light palette
+    /// and `SystemDarkTheme` the dark one); null for `system`, which is
+    /// whatever the desktop is.
+    pub fn fixedDark(self: ThemeKind) ?bool {
         return switch (self) {
-            .dark, .system_dark => &dark_palette,
-            .light, .system_light => &light_palette,
+            .dark, .system_dark => true,
+            .light, .system_light => false,
+            .system => null,
         };
     }
 
-    /// Whether the system themes leave the GTK theme in charge.
+    /// Whether the theme leaves GTK's own styling in charge.
     pub fn isSystem(self: ThemeKind) bool {
-        return self == .system_light or self == .system_dark;
-    }
-
-    /// The GTK colour-scheme preference a system theme asks for.
-    pub fn prefersDark(self: ThemeKind) bool {
-        return self == .system_dark;
+        return self != .dark and self != .light;
     }
 };
 
@@ -116,10 +121,10 @@ pub const dark_palette = [_]PaletteEntry{
     .{ .name = "spectrogram/mouse-marker", .value = "#40C04080" },
     .{ .name = "spectrogram/video-marker", .value = "#00A000" },
     .{ .name = "spectrogram/keyframe", .value = "#C8640078" },
-    .{ .name = "spectrogram/selected-sub-text", .value = "#64646464" },
+    .{ .name = "spectrogram/selected-sub-text", .value = "#FFFFFFC8" },
     .{ .name = "spectrogram/selected-sub-line", .value = "#2A82DADC" },
     .{ .name = "spectrogram/selected-sub-fill", .value = "#2A82DA32" },
-    .{ .name = "spectrogram/unselected-sub-text", .value = "#64646432" },
+    .{ .name = "spectrogram/unselected-sub-text", .value = "#FFFFFF8C" },
     .{ .name = "spectrogram/unselected-sub-line", .value = "#2A82DA78" },
     .{ .name = "spectrogram/unselected-sub-fill", .value = "#2A82DA1E" },
     .{ .name = "spectrogram/selected-label-text", .value = "#FFFFFF" },
@@ -147,10 +152,10 @@ pub const light_palette = [_]PaletteEntry{
     .{ .name = "spectrogram/mouse-marker", .value = "#40C04080" },
     .{ .name = "spectrogram/video-marker", .value = "#00A000" },
     .{ .name = "spectrogram/keyframe", .value = "#FF800078" },
-    .{ .name = "spectrogram/selected-sub-text", .value = "#00000064" },
+    .{ .name = "spectrogram/selected-sub-text", .value = "#FFFFFFC8" },
     .{ .name = "spectrogram/selected-sub-line", .value = "#2A82DADC" },
     .{ .name = "spectrogram/selected-sub-fill", .value = "#2A82DA32" },
-    .{ .name = "spectrogram/unselected-sub-text", .value = "#00000032" },
+    .{ .name = "spectrogram/unselected-sub-text", .value = "#FFFFFF8C" },
     .{ .name = "spectrogram/unselected-sub-line", .value = "#2A82DA78" },
     .{ .name = "spectrogram/unselected-sub-fill", .value = "#2A82DA1E" },
     .{ .name = "spectrogram/selected-label-text", .value = "#FFFFFF" },
@@ -173,9 +178,9 @@ pub const light_palette = [_]PaletteEntry{
     .{ .name = "console/command", .value = "#008000" },
 };
 
-/// The fixed theme list in the order of `BaseTheme.__subclasses__()`: dark,
-/// light, then the two system themes.
-pub const all_kinds = [_]ThemeKind{ .dark, .light, .system_light, .system_dark };
+/// The theme list: the order of `BaseTheme.__subclasses__()` (dark, light,
+/// the two system themes), with the port's `system` ahead of the latter.
+pub const all_kinds = [_]ThemeKind{ .dark, .light, .system, .system_light, .system_dark };
 
 /// A Qt font description as stored in `gui.fonts.<name>`
 /// (`QFont::toString()`: `family,pointSize,pixelSize,styleHint,styleStrategy,…`).
@@ -300,17 +305,11 @@ const light_roles: Roles = .{
     .muted = "#878787",
 };
 
-fn rolesFor(kind: ThemeKind) Roles {
-    return switch (kind) {
-        .dark, .system_dark => dark_roles,
-        .light, .system_light => light_roles,
-    };
-}
-
-/// Expands `css_template` with the role colours (and the optional font), so
-/// the result can be handed to a `GtkCssProvider`.
-pub fn buildCss(gpa: Allocator, kind: ThemeKind, font: ?Font) Allocator.Error![]u8 {
-    const roles = rolesFor(kind);
+/// Expands `css_template` with the role colours of the dark or the light
+/// theme (and the optional font), so the result can be handed to a
+/// `GtkCssProvider`.
+pub fn buildCss(gpa: Allocator, dark: bool, font: ?Font) Allocator.Error![]u8 {
+    const roles = if (dark) dark_roles else light_roles;
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     var rest: []const u8 = css_template;
@@ -357,35 +356,66 @@ pub fn buildCss(gpa: Allocator, kind: ThemeKind, font: ?Font) Allocator.Error![]
 
 /// The currently applied theme (`ThemeManager` state).
 pub const Theme = struct {
-    kind: ThemeKind = .system_light,
+    kind: ThemeKind = .system,
+    /// Whether the desktop was dark when `system` was last applied.
+    desktop_dark: bool = false,
     provider: ?*c.GtkCssProvider = null,
     /// The font applied to the whole window (`gui.fonts.main`).
     font: ?Font = null,
 
+    pub fn isDark(self: *const Theme) bool {
+        return self.kind.fixedDark() orelse self.desktop_dark;
+    }
+
+    /// The palette the custom-drawn widgets paint with.
+    pub fn palette(self: *const Theme) []const PaletteEntry {
+        return if (self.isDark()) &dark_palette else &light_palette;
+    }
+
     /// Looks a palette colour up like `ThemeManager.get_color`; unknown names
     /// yield null (the Python code returns an invalid `QColor`).
     pub fn color(self: *const Theme, color_name: []const u8) ?Color {
-        for (self.kind.palette()) |entry| {
+        for (self.palette()) |entry| {
             if (std.mem.eql(u8, entry.name, color_name)) return Color.parse(entry.value);
         }
         return null;
     }
 
-    /// Installs the theme stylesheet; `kind.isSystem()` themes only set the
-    /// dark/light preference and keep the GTK default styling.
+    /// Installs the theme: the stylesheet of `dark` and `light`, GTK's own
+    /// styling in the right colour scheme for the system themes. On macOS
+    /// the window frames, the menu bar's menus and the system dialogs (file
+    /// choosers, alerts) take the theme's appearance as well.
     pub fn apply(self: *Theme, gpa: Allocator, kind: ThemeKind) Allocator.Error!void {
         self.kind = kind;
         if (self.provider) |provider| {
             gtk.removeCss(provider);
             self.provider = null;
         }
-        if (c.gtk_settings_get_default()) |settings| {
-            setDarkPreference(settings, kind.prefersDark());
+        if (builtin.os.tag == .macos) macos.setAppearance(kind.fixedDark());
+        const settings = c.gtk_settings_get_default();
+        if (kind == .system) self.desktop_dark = desktopPrefersDark(settings);
+        if (settings) |s| {
+            // Elsewhere GTK follows the desktop by itself; on macOS nothing
+            // passes the appearance on to it.
+            if (kind != .system or builtin.os.tag == .macos) setColorScheme(s, self.isDark());
+            replaceSystemUiFont(s);
         }
-        if (kind.isSystem()) return;
-        const css = try buildCss(gpa, kind, self.font);
+        if (kind.isSystem()) {
+            self.provider = gtk.applyCss(system_css);
+            return;
+        }
+        const css = try buildCss(gpa, self.isDark(), self.font);
         defer gpa.free(css);
         self.provider = gtk.applyCss(css);
+    }
+
+    /// Re-applies `system` when the desktop switched between light and dark
+    /// since; true when it did.
+    pub fn followDesktop(self: *Theme, gpa: Allocator) Allocator.Error!bool {
+        if (self.kind != .system) return false;
+        if (desktopPrefersDark(c.gtk_settings_get_default()) == self.desktop_dark) return false;
+        try self.apply(gpa, .system);
+        return true;
     }
 
     /// Re-applies the stylesheet after the window font changed.
@@ -403,11 +433,165 @@ pub const Theme = struct {
     }
 };
 
-/// Sets the `gtk-application-prefer-dark-theme` setting (the GTK counterpart
-/// of Qt's dark palette for the system themes).
-fn setDarkPreference(settings: *c.GtkSettings, dark: bool) void {
-    const name = "gtk-application-prefer-dark-theme";
-    c.g_object_set(@ptrCast(settings), name, if (dark) @as(c.gboolean, 1) else @as(c.gboolean, 0), @as(?*anyopaque, null));
+/// The subtitles grid paints its cells itself, the selected ones in
+/// `theme_selected_bg_color`; under GTK's own styling its selected rows get
+/// that colour too, so the padding between the cells does not show the
+/// theme's row selection colour (the stylesheet of `dark` and `light` does
+/// the same).
+const system_css = "#subtitles-grid columnview > listview > row:selected { background-color: @theme_selected_bg_color; }\n";
+
+const prefer_dark_setting = "gtk-application-prefer-dark-theme";
+/// GTK 4.20+: the colour scheme (`GtkInterfaceColorScheme`), which replaces
+/// `prefer_dark_setting` (setting that one only warns and writes this one)
+/// and which GTK fills in from the desktop's settings portal. Older headers
+/// lack the enum, hence the values.
+const color_scheme_setting = "gtk-interface-color-scheme";
+const color_scheme_dark: c_int = 2;
+const color_scheme_light: c_int = 3;
+
+comptime {
+    if (@hasDecl(c, "GTK_INTERFACE_COLOR_SCHEME_DARK")) {
+        std.debug.assert(c.GTK_INTERFACE_COLOR_SCHEME_DARK == color_scheme_dark);
+        std.debug.assert(c.GTK_INTERFACE_COLOR_SCHEME_LIGHT == color_scheme_light);
+    }
+}
+
+fn hasSetting(settings: *c.GtkSettings, name: [*:0]const u8) bool {
+    const instance: *c.GTypeInstance = @ptrCast(@alignCast(settings));
+    const class: *c.GObjectClass = @ptrCast(@alignCast(instance.g_class));
+    return c.g_object_class_find_property(class, name) != null;
+}
+
+/// Sets GTK's colour scheme (the counterpart of Qt's dark palette).
+fn setColorScheme(settings: *c.GtkSettings, dark: bool) void {
+    if (hasSetting(settings, color_scheme_setting)) {
+        const scheme = if (dark) color_scheme_dark else color_scheme_light;
+        c.g_object_set(@ptrCast(settings), color_scheme_setting, scheme, @as(?*anyopaque, null));
+    } else {
+        const value: c.gboolean = @intFromBool(dark);
+        c.g_object_set(@ptrCast(settings), prefer_dark_setting, value, @as(?*anyopaque, null));
+    }
+}
+
+/// Whether the desktop is in dark mode. macOS: the application's effective
+/// appearance, which is the system's once `apply` dropped a fixed theme's.
+/// Elsewhere what GTK knows of the desktop, once the values a fixed theme set
+/// are undone: the colour scheme of the settings portal (GTK 4.20+), else the
+/// dark-theme preference of the desktop's GTK settings.
+fn desktopPrefersDark(settings: ?*c.GtkSettings) bool {
+    if (builtin.os.tag == .macos) return macos.prefersDark();
+    const s = settings orelse return false;
+    // The preference first: resetting it writes the colour scheme on 4.20+.
+    c.gtk_settings_reset_property(s, prefer_dark_setting);
+    if (hasSetting(s, color_scheme_setting)) {
+        c.gtk_settings_reset_property(s, color_scheme_setting);
+        var scheme: c_int = 0;
+        c.g_object_get(@ptrCast(s), color_scheme_setting, &scheme, @as(?*anyopaque, null));
+        return scheme == color_scheme_dark;
+    }
+    var dark: c.gboolean = 0;
+    c.g_object_get(@ptrCast(s), prefer_dark_setting, &dark, @as(?*anyopaque, null));
+    return dark != 0;
+}
+
+/// Calls `callback(data)` from the main loop, once per burst of changes,
+/// when the desktop may have switched between light and dark: macOS's
+/// appearance changed, or one of GTK's colour-scheme settings did. Applying
+/// a theme changes them as well, which is why the callback goes through
+/// `Theme.followDesktop`.
+pub fn watchDesktop(callback: *const fn (?*anyopaque) void, data: ?*anyopaque) void {
+    watch = .{ .callback = callback, .data = data };
+    if (builtin.os.tag == .macos) {
+        macos.observeAppearance(onDesktopChange);
+        return;
+    }
+    const settings = c.gtk_settings_get_default() orelse return;
+    watch.settings = settings;
+    watch.handlers[0] = gtk.connect(settings, "notify::" ++ prefer_dark_setting, onSettingChange, null);
+    if (hasSetting(settings, color_scheme_setting)) {
+        watch.handlers[1] = gtk.connect(settings, "notify::" ++ color_scheme_setting, onSettingChange, null);
+    }
+}
+
+pub fn unwatchDesktop() void {
+    if (builtin.os.tag == .macos) macos.stopObservingAppearance();
+    if (watch.settings) |settings| {
+        for (watch.handlers) |handler| if (handler != 0) c.g_signal_handler_disconnect(@ptrCast(settings), handler);
+    }
+    if (watch.idle != 0) _ = c.g_source_remove(watch.idle);
+    watch = .{};
+}
+
+const Watch = struct {
+    callback: ?*const fn (?*anyopaque) void = null,
+    data: ?*anyopaque = null,
+    settings: ?*c.GtkSettings = null,
+    handlers: [2]c.gulong = .{ 0, 0 },
+    idle: c.guint = 0,
+};
+
+var watch: Watch = .{};
+
+fn onSettingChange(_: ?*c.GObject, _: ?*c.GParamSpec, _: ?*anyopaque) callconv(.c) void {
+    onDesktopChange();
+}
+
+fn onDesktopChange() callconv(.c) void {
+    if (watch.callback == null or watch.idle != 0) return;
+    watch.idle = c.g_idle_add(onIdle, null);
+}
+
+fn onIdle(_: ?*anyopaque) callconv(.c) c.gboolean {
+    watch.idle = 0;
+    if (watch.callback) |callback| callback(watch.data);
+    return gtk.SOURCE_REMOVE;
+}
+
+/// macOS: GTK's default font is the system font `.AppleSystemUIFont`, for
+/// which Pango's CoreText backend finds no fallback for kana (Japanese
+/// subtitles show boxes), and GTK draws it without the font smoothing of
+/// native text, so it comes out thin. The default becomes the programming
+/// font JetBrains Maple Mono (JetBrains Mono with Maple Mono's Chinese and
+/// Japanese, shipped in the app bundle) at medium weight, or Menlo when it is
+/// not installed; the size is kept. Both fall back to the system CJK fonts
+/// for what they lack (Hangul).
+fn replaceSystemUiFont(settings: *c.GtkSettings) void {
+    if (builtin.os.tag != .macos) return;
+    var name: [*c]u8 = null;
+    c.g_object_get(@ptrCast(settings), "gtk-font-name", &name, @as(?*anyopaque, null));
+    defer c.g_free(name);
+    if (name == null) return;
+    const description = c.pango_font_description_from_string(name) orelse return;
+    defer c.pango_font_description_free(description);
+    const family = c.pango_font_description_get_family(description) orelse return;
+    if (!std.mem.eql(u8, std.mem.span(family), ".AppleSystemUIFont")) return;
+    c.pango_font_description_set_family(description, macos_ui_family);
+    c.pango_font_description_set_weight(description, c.PANGO_WEIGHT_MEDIUM);
+    const replaced = c.pango_font_description_to_string(description);
+    defer c.g_free(replaced);
+    c.g_object_set(@ptrCast(settings), "gtk-font-name", replaced, @as(?*anyopaque, null));
+}
+
+/// Families of the macOS default font, in order of preference.
+const macos_ui_family = "JetBrains Maple Mono,Menlo";
+
+/// The window font GTK uses (`gtk-font-name`, the counterpart of Qt's
+/// application font): what a text view without `gui.fonts.<name>` shows.
+/// The family is copied into `buffer`.
+pub fn uiFont(buffer: []u8) ?Font {
+    const settings = c.gtk_settings_get_default() orelse return null;
+    var name: [*c]u8 = null;
+    c.g_object_get(@ptrCast(settings), "gtk-font-name", &name, @as(?*anyopaque, null));
+    defer c.g_free(name);
+    if (name == null) return null;
+    const description = c.pango_font_description_from_string(name) orelse return null;
+    defer c.pango_font_description_free(description);
+    const family = std.mem.span(c.pango_font_description_get_family(description) orelse return null);
+    if (family.len > buffer.len) return null;
+    @memcpy(buffer[0..family.len], family);
+    const points = @divTrunc(c.pango_font_description_get_size(description), c.PANGO_SCALE);
+    if (points <= 0) return null;
+    return .{ .family = buffer[0..family.len], .point_size = points };
 }
 
 const testing = std.testing;
@@ -448,25 +632,32 @@ test "theme names and lookup" {
     }
 }
 
-test "system-dark reuses the dark palette" {
-    try testing.expectEqualStrings(
-        @as([]const PaletteEntry, &dark_palette)[0].value,
-        ThemeKind.system_dark.palette()[0].value,
-    );
-    try testing.expect(ThemeKind.system_light.prefersDark() == false);
-    try testing.expect(ThemeKind.system_dark.isSystem());
+test "system themes paint with the fixed palettes" {
+    const white: Color = .{ .red = 0xff, .green = 0xff, .blue = 0xff };
+    const black: Color = .{ .red = 0, .green = 0, .blue = 0 };
+    const system_dark: Theme = .{ .kind = .system_dark };
+    try testing.expectEqual(white, system_dark.color("console/info").?);
+    // `system` paints like the desktop was when it was applied.
+    const desktop_dark: Theme = .{ .kind = .system, .desktop_dark = true };
+    try testing.expectEqual(white, desktop_dark.color("console/info").?);
+    const desktop_light: Theme = .{ .kind = .system, .desktop_dark = false };
+    try testing.expectEqual(black, desktop_light.color("console/info").?);
+    // A fixed theme ignores the desktop.
+    const light: Theme = .{ .kind = .light, .desktop_dark = true };
+    try testing.expectEqual(black, light.color("console/info").?);
+    try testing.expect(ThemeKind.system.isSystem());
     try testing.expect(!ThemeKind.dark.isSystem());
 }
 
 test "css substitution" {
     const gpa = testing.allocator;
-    const css = try buildCss(gpa, .dark, null);
+    const css = try buildCss(gpa, true, null);
     defer gpa.free(css);
     try testing.expect(std.mem.find(u8, css, "$bg") == null);
     try testing.expect(std.mem.find(u8, css, "#323232") != null);
     try testing.expect(std.mem.find(u8, css, "#1464A0") != null);
 
-    const font_css = try buildCss(gpa, .light, .{ .family = "Noto Sans", .point_size = 11 });
+    const font_css = try buildCss(gpa, false, .{ .family = "Noto Sans", .point_size = 11 });
     defer gpa.free(font_css);
     try testing.expect(std.mem.find(u8, font_css, "font-family: \"Noto Sans\"; font-size: 11pt;") != null);
 }
@@ -479,8 +670,8 @@ test "theme stylesheets parse without errors" {
             errors.* += 1;
         }
     };
-    for ([_]ThemeKind{ .dark, .light }) |kind| {
-        const css = try buildCss(gpa, kind, .{ .family = "Noto Sans", .point_size = 11 });
+    for ([_]bool{ true, false }) |dark| {
+        const css = try buildCss(gpa, dark, .{ .family = "Noto Sans", .point_size = 11 });
         defer gpa.free(css);
         const text = try gpa.dupeSentinel(u8, css, 0);
         defer gpa.free(text);

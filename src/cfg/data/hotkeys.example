@@ -1,4 +1,7 @@
 # Example configuration for user hotkeys.
+#
+# Modifiers: Ctrl, Shift, Alt, Super, Meta (Cmd on macOS) and Primary, which
+# is Ctrl on Linux and Cmd on macOS.
 
 # Hotkeys that are globally available.
 [global]

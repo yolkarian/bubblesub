@@ -31,7 +31,7 @@ styles:
 
 gui:
     spell_check: "en"
-    current_theme: "system-light"
+    current_theme: "system"
     preview_fonts: true
     try_to_refresh_fonts: true
 

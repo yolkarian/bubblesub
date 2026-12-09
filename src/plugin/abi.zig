@@ -32,6 +32,7 @@
 //! * `*const Host` outlives every call until the unload hook returns.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 /// Version of the ABI below. Bumped whenever a struct layout or a function
 /// signature changes; the host refuses versions outside
@@ -49,8 +50,9 @@ pub const init_symbol = "bubblesub_plugin_init";
 pub const unload_symbol = "bubblesub_plugin_unload";
 /// Optional symbol: `uint32_t bubblesub_plugin_abi_version(void)`.
 pub const version_symbol = "bubblesub_plugin_abi_version";
-/// Suffix of the plugin files the host scans for.
-pub const file_suffix = ".so";
+/// Suffix of the plugin files the host scans for: the platform's shared
+/// library suffix (what `zig build` names a dynamic library).
+pub const file_suffix = if (builtin.os.tag.isDarwin()) ".dylib" else ".so";
 
 /// Log levels, matching `api.LogLevel` by value.
 pub const LogLevel = enum(c_int) {
@@ -285,7 +287,6 @@ test "ABI version and symbol names" {
     try testing.expectEqualStrings("bubblesub_plugin_init", init_symbol);
     try testing.expectEqualStrings("bubblesub_plugin_unload", unload_symbol);
     try testing.expectEqualStrings("bubblesub_plugin_abi_version", version_symbol);
-    try testing.expectEqualStrings(".so", file_suffix);
 }
 
 test "enum values match the C header" {

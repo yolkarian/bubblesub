@@ -119,7 +119,7 @@ fn renderPixels(a: *api.Api, arena: Allocator, stream: *api.AudioStream, range: 
     const mono = try arena.alloc(f32, spectrogram.window_size);
     var workspace = try spectrogram.Workspace.init(a.gpa);
     defer workspace.deinit();
-    const colors = spectrogram.generateColorTable(spectrogram.rgb(0, 0, 0), spectrogram.rgb(255, 255, 255));
+    const colors = &spectrogram.palette;
 
     const pixels = try arena.alloc(u8, @as(usize, width) * height * 3);
     @memset(pixels, 0);

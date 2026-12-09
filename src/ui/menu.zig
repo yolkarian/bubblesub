@@ -10,12 +10,14 @@
 //! 2. `MenuBar` turns that into one `GMenu` model for a `GtkPopoverMenuBar`
 //!    (the classic menu bar of the Qt original, `QMainWindow.menuBar()`),
 //!    plus a `GSimpleActionGroup` with one `GSimpleAction` per entry that runs
-//!    the command lines.
+//!    the command lines. On macOS the same model is the application's menu
+//!    bar at the top of the screen instead.
 //!
 //! `MenuButton` keeps the `GtkMenuButton`-based mechanism for the menus that
 //! are popovers anchored to a widget — the subtitles grid context menu.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
 const cfg = @import("cfg");
@@ -24,6 +26,8 @@ const plugin = @import("plugin");
 const themes = @import("themes.zig");
 
 const gtk = @import("gtk.zig");
+const hotkeys_mod = @import("hotkeys.zig");
+const macos = @import("macos.zig");
 const c = gtk.c;
 
 /// What activating an entry does.
@@ -216,13 +220,6 @@ const ActionData = struct {
             .button => |button| button.gpa,
         };
     }
-
-    fn theme(self: *ActionData) *themes.Theme {
-        return switch (self.owner) {
-            .bar => |bar| bar.theme,
-            .button => |button| button.theme,
-        };
-    }
 };
 
 /// `GSimpleAction::activate` is emitted as `(action, GVariant *parameter,
@@ -236,7 +233,9 @@ fn onActivate(_: ?*c.GObject, _: ?*c.GVariant, data: ?*anyopaque) callconv(.c) v
         .load_recent_file => api_.subs.loadAss(action.payload) catch |err| {
             api_.log.err("problem loading {s}: {s}", .{ action.payload, @errorName(err) });
         },
-        .load_theme => action.theme().apply(action.gpa(), themes.ThemeKind.fromName(action.payload) orelse .system_light) catch |err| {
+        // `ThemeManager.apply_theme`: what `set-theme` does, so the choice is
+        // saved and the custom-drawn panels repaint.
+        .load_theme => api_.gui.setTheme(action.payload) catch |err| {
             api_.log.err("problem applying theme {s}: {s}", .{ action.payload, @errorName(err) });
         },
         .separator => {},
@@ -268,16 +267,15 @@ fn refreshActions(actions: []const *ActionData) void {
 }
 
 fn setEnabled(action: *ActionData, enabled: bool) void {
-    const group: ?*c.GSimpleActionGroup = switch (action.owner) {
-        .bar => |bar| bar.group,
-        .button => |button| button.group,
+    const map: *c.GActionMap = switch (action.owner) {
+        .bar => |bar| bar.actionMap() orelse return,
+        .button => |button| @ptrCast(button.group orelse return),
     };
-    const map = group orelse return;
     const name_z = action.gpa().dupeSentinel(u8, action.name, 0) catch return;
     defer action.gpa().free(name_z);
     // `g_action_map_lookup_action` returns a borrowed reference: the map keeps
     // owning the action, unref-ing it here would leave a dangling entry.
-    const found = c.g_action_map_lookup_action(@ptrCast(map), name_z);
+    const found = c.g_action_map_lookup_action(map, name_z);
     if (found == null) return;
     c.g_simple_action_set_enabled(@ptrCast(found), if (enabled) gtk.TRUE else gtk.FALSE);
 }
@@ -293,8 +291,10 @@ const Builder = struct {
     /// Created actions, in the order the model refers to them
     /// (`menu.action0`, `menu.action1`, …).
     actions: std.ArrayList(*ActionData) = .empty,
-    /// Action group the new actions are registered in.
-    group: *c.GSimpleActionGroup,
+    /// Action map the new actions are registered in, and the prefix the
+    /// model's items name them with.
+    map: *c.GActionMap,
+    prefix: []const u8,
     owner: ActionData.Owner,
 
     fn deinit(self: *Builder) void {
@@ -304,7 +304,7 @@ const Builder = struct {
     /// Registers one action for `entry` and returns `prefix.action<n>`, the
     /// detailed action name the menu item refers to. Both the payload and the
     /// name are owned by the action, so they outlive this rebuild.
-    fn addAction(self: *Builder, prefix: []const u8, kind: ActionKind, payload: []const u8) Allocator.Error![]u8 {
+    fn addAction(self: *Builder, kind: ActionKind, payload: []const u8) Allocator.Error![]u8 {
         const data = try self.gpa.create(ActionData);
         errdefer self.gpa.destroy(data);
         const owned = try self.gpa.dupe(u8, payload);
@@ -323,11 +323,11 @@ const Builder = struct {
             .name = name,
         };
         _ = gtk.connect(action, "activate", onActivate, data);
-        c.g_action_map_add_action(@ptrCast(self.group), @ptrCast(action));
+        c.g_action_map_add_action(self.map, @ptrCast(action));
         c.g_object_unref(@ptrCast(action));
         try self.actions.append(self.gpa, data);
 
-        return std.fmt.allocPrint(self.arena, "{s}.{s}", .{ prefix, name });
+        return std.fmt.allocPrint(self.arena, "{s}.{s}", .{ self.prefix, name });
     }
 };
 
@@ -341,10 +341,12 @@ const Builder = struct {
 /// the application installs one (`gtk_application_set_accels_for_action`) and
 /// this program dispatches shortcuts itself (`ui/hotkeys.zig`, one key
 /// controller for the whole window) — an `accel` attribute would then be a
-/// label without a key. The spelling comes from the hotkeys config, which
-/// uses the same `Ctrl+Shift+O` form GTK's accelerator labels use.
+/// label without a key. The configured shortcut is parsed and printed again
+/// in the canonical spelling, so `Primary+O` reads `Ctrl+O` on Linux and
+/// `Cmd+O` on macOS; a shortcut that does not parse is shown as written.
 fn shortcutLabel(arena: Allocator, shortcut: []const u8) Allocator.Error![]u8 {
-    return arena.print("  ({s})", .{shortcut});
+    const key = hotkeys_mod.parseShortcut(shortcut) catch return arena.print("  ({s})", .{shortcut});
+    return arena.print("  ({f})", .{key});
 }
 
 /// Appends the menu item for `entry` to `parent` (one section of a menu).
@@ -371,7 +373,7 @@ fn addModelItem(builder: *Builder, parent: *c.GMenu, entry: Entry) Allocator.Err
         return;
     }
 
-    const detailed = try builder.addAction(action_namespace, entry.kind, entry.payload);
+    const detailed = try builder.addAction(entry.kind, entry.payload);
 
     var label_text: std.ArrayList(u8) = .empty;
     try label_text.appendSlice(builder.arena, entry.label);
@@ -414,61 +416,69 @@ fn addModelEntries(builder: *Builder, menu: *c.GMenu, entries: []const Entry) Al
 // The window menu bar
 // ---------------------------------------------------------------------------
 
-/// The main menu bar (`QMainWindow.menuBar()`): a `GtkPopoverMenuBar` over a
-/// single `GMenu` whose submenus are the top-level entries of
-/// `cfg.menu[main]`.
+/// The main menu bar (`QMainWindow.menuBar()`): one `GMenu` whose submenus
+/// are the top-level entries of `cfg.menu[main]`.
 ///
-/// The actions live in a `GSimpleActionGroup` inserted on the window (not on
-/// the bar): the popovers are children of the bar but their actions are
-/// resolved through the window, which keeps them working while a popover is
-/// open and after the bar's model was replaced.
+/// Elsewhere it is a `GtkPopoverMenuBar` in the window, and the actions live
+/// in a `GSimpleActionGroup` inserted on the window (not on the bar): the
+/// popovers are children of the bar but their actions are resolved through
+/// the window, which keeps them working while a popover is open and after the
+/// bar's model was replaced.
+///
+/// On macOS the model is the application's menu bar at the top of the screen
+/// (`gtk_application_set_menubar`, after GTK's own application menu), and
+/// the actions are window actions (`win.action<n>`): the native menu resolves
+/// those through the active window even when no widget has the focus.
 pub const MenuBar = struct {
     gpa: Allocator,
     api: *api.Api,
-    theme: *themes.Theme,
-    widget: gtk.Widget,
-    /// Window the action group is inserted into; null until `setWindow`.
-    window: gtk.OptionalWidget = null,
+    /// The in-window `GtkPopoverMenuBar`; null on macOS.
+    widget: gtk.OptionalWidget = null,
+    /// The application window: the parent of the action group, or (macOS)
+    /// the action map itself.
+    window: gtk.Widget,
     group: ?*c.GSimpleActionGroup = null,
-    /// Model handed over to the bar; kept to release our reference.
+    /// Model handed over to the bar or the application; kept to release our
+    /// reference.
     model: ?*c.GMenu = null,
     actions: std.ArrayList(*ActionData) = .empty,
 
-    pub fn create(gpa: Allocator, api_: *api.Api, theme: *themes.Theme, window: gtk.OptionalWidget) !*MenuBar {
+    const native = builtin.os.tag == .macos;
+
+    pub fn create(gpa: Allocator, api_: *api.Api, window: gtk.Widget) !*MenuBar {
         const self = try gpa.create(MenuBar);
         errdefer gpa.destroy(self);
-        // `GtkPopoverMenuBar` wants a model at construction time; `rebuild`
-        // replaces it right away, so an empty menu is used as the placeholder.
-        const empty_model = c.g_menu_new();
-        defer c.g_object_unref(@ptrCast(empty_model));
-        self.* = .{
-            .gpa = gpa,
-            .api = api_,
-            .theme = theme,
-            .widget = c.gtk_popover_menu_bar_new_from_model(@ptrCast(@alignCast(empty_model))),
-        };
-        c.gtk_widget_set_name(self.widget, widget_name);
-        c.gtk_widget_add_css_class(self.widget, widget_name);
-        if (window) |w| self.setWindow(w);
+        self.* = .{ .gpa = gpa, .api = api_, .window = window };
+        if (native) {
+            watchMenuTracking(self);
+        } else {
+            // `GtkPopoverMenuBar` wants a model at construction time;
+            // `rebuild` replaces it right away, so an empty menu is used as
+            // the placeholder.
+            const empty_model = c.g_menu_new();
+            defer c.g_object_unref(@ptrCast(empty_model));
+            const bar = c.gtk_popover_menu_bar_new_from_model(@ptrCast(@alignCast(empty_model)));
+            c.gtk_widget_set_name(bar, widget_name);
+            c.gtk_widget_add_css_class(bar, widget_name);
+            self.widget = bar;
+            const group = c.g_simple_action_group_new();
+            c.gtk_widget_insert_action_group(window, action_namespace, @ptrCast(group));
+            self.group = group;
+        }
         try self.rebuild();
         return self;
     }
 
-    pub fn root(self: *MenuBar) gtk.Widget {
+    /// The widget to put into the window; null when the menu bar is the
+    /// system's (macOS).
+    pub fn root(self: *MenuBar) gtk.OptionalWidget {
         return self.widget;
     }
 
-    /// Inserts the action group into the window; the actions must be reachable
-    /// from every popover of the bar.
-    pub fn setWindow(self: *MenuBar, window: gtk.Widget) void {
-        self.window = window;
-        if (self.group == null) {
-            const group = c.g_simple_action_group_new();
-            c.gtk_widget_insert_action_group(window, action_namespace, @ptrCast(group));
-            self.group = group;
-        } else {
-            c.gtk_widget_insert_action_group(window, action_namespace, @ptrCast(self.group));
-        }
+    /// The map that holds the actions: the group, or the window itself.
+    fn actionMap(self: *MenuBar) ?*c.GActionMap {
+        if (native) return @ptrCast(self.window);
+        return @ptrCast(self.group orelse return null);
     }
 
     /// `_setup_menu`: rebuilds the model and its actions.
@@ -478,14 +488,6 @@ pub const MenuBar = struct {
         var arena_state = std.heap.ArenaAllocator.init(self.gpa);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
-
-        if (self.group == null) {
-            const group = c.g_simple_action_group_new();
-            self.group = group;
-        }
-        if (self.window) |window| {
-            c.gtk_widget_insert_action_group(window, action_namespace, @ptrCast(self.group.?));
-        }
 
         const menu_config = self.api.cfg.menu.get(.main);
         const spec = try buildSpec(arena, menu_config.children.items, .{
@@ -500,7 +502,8 @@ pub const MenuBar = struct {
         var builder: Builder = .{
             .gpa = self.gpa,
             .arena = arena,
-            .group = self.group.?,
+            .map = self.actionMap().?,
+            .prefix = if (native) "win" else action_namespace,
             .owner = .{ .bar = self },
         };
         defer builder.deinit();
@@ -512,10 +515,16 @@ pub const MenuBar = struct {
             try addModelItem(&builder, model.?, entry);
         }
 
-        c.gtk_popover_menu_bar_set_menu_model(@ptrCast(self.widget), @ptrCast(@alignCast(model)));
-        // The bar holds its own reference; ours is kept so `destroy` can drop
-        // the model even after the bar is gone (unparenting frees the bar
-        // before the model is released).
+        if (native) {
+            if (c.gtk_window_get_application(gtk.asWindow(self.window))) |application| {
+                c.gtk_application_set_menubar(application, @ptrCast(@alignCast(model)));
+            }
+        } else {
+            c.gtk_popover_menu_bar_set_menu_model(@ptrCast(self.widget.?), @ptrCast(@alignCast(model)));
+        }
+        // The bar (or the application) holds its own reference; ours is kept
+        // so `destroy` can drop the model even after the bar is gone
+        // (unparenting frees the bar before the model is released).
         if (self.model) |previous| c.g_object_unref(@ptrCast(previous));
         self.model = model;
 
@@ -535,11 +544,11 @@ pub const MenuBar = struct {
 
     /// Drops the actions of the previous model.
     fn clear(self: *MenuBar) void {
-        if (self.group) |group| {
+        if (self.actionMap()) |map| {
             for (self.actions.items) |action| {
                 const name_z = self.gpa.dupeSentinel(u8, action.name, 0) catch continue;
                 defer self.gpa.free(name_z);
-                c.g_action_map_remove_action(@ptrCast(group), name_z);
+                c.g_action_map_remove_action(map, name_z);
             }
         }
         for (self.actions.items) |action| {
@@ -560,7 +569,8 @@ pub const MenuBar = struct {
     /// one popover per top-level item and keeps it across model changes, so
     /// the handler is connected by walking the bar's children.
     fn connectPopovers(self: *MenuBar) void {
-        var child = c.gtk_widget_get_first_child(self.widget);
+        const bar = self.widget orelse return;
+        var child = c.gtk_widget_get_first_child(bar);
         while (child != null) : (child = c.gtk_widget_get_next_sibling(child)) {
             const popover = findPopover(child);
             if (popover) |pop| {
@@ -573,19 +583,29 @@ pub const MenuBar = struct {
     }
 
     pub fn destroy(self: *MenuBar) void {
-        // Unparent the bar first: GTK disposes the popovers (and their
-        // `GtkPopoverMenu` item widgets that were built lazily when a menu was
-        // first opened) while the model they were built from is still alive.
-        // Tearing the model down first leaves those items pointing at dead
-        // widgets, and the unparent in the middle of this teardown then hits
-        // `gtk_widget_get_mapped: assertion 'GTK_IS_WIDGET (widget)' failed`.
-        if (c.gtk_widget_get_parent(self.widget) != null) c.gtk_widget_unparent(self.widget);
+        if (native) {
+            unwatchMenuTracking(self);
+            // After `g_application_run` returned the application is no longer
+            // registered and has dropped its menu bar already.
+            if (c.gtk_window_get_application(gtk.asWindow(self.window))) |application| {
+                if (c.g_application_get_is_registered(@ptrCast(application)) != 0) {
+                    c.gtk_application_set_menubar(application, null);
+                }
+            }
+        } else if (self.widget) |bar| {
+            // Unparent the bar first: GTK disposes the popovers (and their
+            // `GtkPopoverMenu` item widgets that were built lazily when a
+            // menu was first opened) while the model they were built from is
+            // still alive. Tearing the model down first leaves those items
+            // pointing at dead widgets, and the unparent in the middle of
+            // this teardown then hits `gtk_widget_get_mapped: assertion
+            // 'GTK_IS_WIDGET (widget)' failed`.
+            if (c.gtk_widget_get_parent(bar) != null) c.gtk_widget_unparent(bar);
+        }
 
         self.clear();
         if (self.group) |group| {
-            if (self.window) |window| {
-                c.gtk_widget_insert_action_group(window, action_namespace, null);
-            }
+            c.gtk_widget_insert_action_group(self.window, action_namespace, null);
             c.g_object_unref(@ptrCast(group));
             self.group = null;
         }
@@ -601,6 +621,23 @@ pub const MenuBar = struct {
         self.gpa.destroy(self);
     }
 };
+
+/// macOS: the native menu bar has no "about to show" signal. AppKit posts
+/// `NSMenuDidBeginTrackingNotification` when the user starts using the menu
+/// bar, before it validates any item, so the sensitivity is refreshed then
+/// (`_on_menu_about_to_show`).
+fn watchMenuTracking(bar: *MenuBar) void {
+    macos.observe("NSMenuDidBeginTrackingNotification", bar, onMenuTracking);
+}
+
+fn unwatchMenuTracking(bar: *MenuBar) void {
+    macos.stopObserving(bar);
+}
+
+fn onMenuTracking(_: ?macos.Center, observer: ?*anyopaque, _: ?macos.CFStringRef, _: ?*const anyopaque, _: ?*const anyopaque) callconv(.c) void {
+    const bar: *MenuBar = @ptrCast(@alignCast(observer.?));
+    bar.refreshSensitivity();
+}
 
 /// `GtkPopoverMenu` inside a `GtkPopoverMenuBarItem`.
 fn findPopover(widget: gtk.Widget) ?*c.GtkPopover {
@@ -629,7 +666,6 @@ fn onPopoverShow(_: ?*c.GObject, data: ?*anyopaque) callconv(.c) void {
 pub const MenuButton = struct {
     gpa: Allocator,
     api: *api.Api,
-    theme: *themes.Theme,
     widget: gtk.Widget,
     /// Action group of this menu, inserted into the button so the popover can
     /// resolve `prefix.actionN`.
@@ -641,7 +677,6 @@ pub const MenuButton = struct {
     pub fn create(
         gpa: Allocator,
         api_: *api.Api,
-        theme: *themes.Theme,
         label: ?[]const u8,
         menu_context: cfg.MenuContext,
         hotkey_context: cfg.HotkeyContext,
@@ -653,7 +688,6 @@ pub const MenuButton = struct {
         self.* = .{
             .gpa = gpa,
             .api = api_,
-            .theme = theme,
             .widget = c.gtk_menu_button_new(),
             .menu_context = menu_context,
             .hotkey_context = hotkey_context,
@@ -732,7 +766,8 @@ pub const MenuButton = struct {
         var builder: Builder = .{
             .gpa = self.gpa,
             .arena = arena,
-            .group = self.group.?,
+            .map = @ptrCast(self.group.?),
+            .prefix = action_namespace,
             .owner = .{ .button = self },
         };
         defer builder.deinit();

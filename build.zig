@@ -107,6 +107,12 @@ pub fn build(b: *std.Build) void {
         for (spec.deps) |dep| mod.addImport(dep, registry.get(dep) orelse
             std.debug.panic("module {s}: unknown dependency {s}", .{ spec.name, dep }));
         registry.put(b.allocator, spec.name, mod) catch @panic("OOM");
+        // The macOS glue (`src/ui/macos.zig`) talks to AppKit through
+        // CoreFoundation and the Objective-C runtime.
+        if (std.mem.eql(u8, spec.name, "ui") and target.result.os.tag == .macos) {
+            mod.linkFramework("CoreFoundation", .{});
+            mod.linkSystemLibrary("objc", .{ .use_pkg_config = .no });
+        }
 
         if (!spec.test_step) continue;
 

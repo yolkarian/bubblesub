@@ -647,25 +647,32 @@ pub const Editor = struct {
     }
 
     /// `wheelEvent`: Ctrl+wheel grows or shrinks the font, and the size is
-    /// persisted in `gui.fonts.<name>`.
+    /// persisted in `gui.fonts.<name>`. Without a configured font the window
+    /// font is the starting point (`self.font().pointSize()`).
     fn changeFontSize(self: *Editor, edit: *TextEdit, delta: i32) void {
+        const gpa = self.app.gpa;
         const name = if (edit == self.text_edit) "text-editor" else "note-editor";
+        var family_buffer: [256]u8 = undefined;
         const current = (if (edit == self.text_edit) self.text_font else self.note_font) orelse
-            themes.Font{ .family = "sans", .point_size = 10 };
+            themes.uiFont(&family_buffer) orelse return;
         const size = current.point_size + delta;
         if (size < 5) return; // `if new_size < 5: return`
         const font = themes.Font{ .family = current.family, .point_size = size };
-        if (edit == self.text_edit) self.text_font = font else self.note_font = font;
-        applyFont(edit, font);
         // `put` takes ownership of the string value (the option tree frees it
         // when it is replaced), so the font text is handed over, not copied.
-        const text = font.toOwnedString(self.app.gpa) catch return;
-        const path = std.fmt.allocPrint(self.app.gpa, "gui.fonts.{s}", .{name}) catch {
-            self.app.gpa.free(text);
+        const text = font.toOwnedString(gpa) catch return;
+        const path = std.fmt.allocPrint(gpa, "gui.fonts.{s}", .{name}) catch {
+            gpa.free(text);
             return;
         };
-        defer self.app.gpa.free(path);
-        self.app.cfg.opt.put(path, .{ .string = text }) catch self.app.gpa.free(text);
+        defer gpa.free(path);
+        self.app.cfg.opt.put(path, .{ .string = text }) catch {
+            gpa.free(text);
+            return;
+        };
+        // The fonts point into the option strings, and `put` freed the one
+        // `current` came from: read both back from the option tree.
+        self.loadFonts();
     }
 
     // -- model → widgets ---------------------------------------------------

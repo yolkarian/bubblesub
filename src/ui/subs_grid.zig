@@ -543,7 +543,6 @@ pub const SubsGrid = struct {
         self.subs_menu = try menu.MenuButton.create(
             self.app.gpa,
             self.app.api,
-            &self.app.theme,
             null,
             .subtitles_grid,
             .subtitles_grid,
@@ -1082,6 +1081,9 @@ fn onGridKeyPressed(
 
 fn onViewSelectionChanged(_: ?*c.GObject, _: c.guint, _: c.guint, data: ?*anyopaque) callconv(.c) void {
     const self: *SubsGrid = @ptrCast(@alignCast(data.?));
+    // The cells paint the selection themselves (`paintCell`); the rows'
+    // `:selected` state does not make GTK redraw their drawing areas.
+    self.redrawAll();
     self.syncGridSelectionToApi();
 }
 

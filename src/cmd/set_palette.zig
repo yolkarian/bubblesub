@@ -6,8 +6,9 @@
 const std = @import("std");
 const api = @import("api");
 
-/// `sorted(cls.name for cls in BaseTheme.__subclasses__())`.
-pub const theme_names = [_][]const u8{ "dark", "light", "system-dark", "system-light" };
+/// `sorted(cls.name for cls in BaseTheme.__subclasses__())`, with the port's
+/// `system` theme.
+pub const theme_names = [_][]const u8{ "dark", "light", "system", "system-dark", "system-light" };
 
 fn run(ctx: *api.Context) anyerror!void {
     const name = ctx.str("theme_name") orelse "";

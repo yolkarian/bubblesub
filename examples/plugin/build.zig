@@ -6,7 +6,7 @@
 //!
 //! From this directory:
 //!
-//!     zig build                       # -> zig-out/lib/libsub_swap.so
+//!     zig build                       # -> zig-out/lib/libsub_swap.so (.dylib on macOS)
 //!     zig build -Dabi-root=../..      # when the bubblesub sources are here
 //!
 //! `-Dabi-root` points at the directory containing `src/plugin/abi.zig`

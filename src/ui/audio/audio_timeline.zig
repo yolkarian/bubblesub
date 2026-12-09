@@ -114,7 +114,7 @@ pub const AudioTimeline = struct {
         const context = cr orelse return;
         if (width <= 0 or height <= 0) return;
         self.last_key = self.paintCacheKey();
-        painter.setFont(self.app.gpa, context, .{ .family = "Sans", .points = font_points });
+        painter.setFont(self.app.gpa, context, .{ .family = painter.labelFamily(), .points = font_points });
         self.drawScale(context, @intCast(width), @intCast(height));
         self.drawFrame(context, @intCast(width), @intCast(height));
         self.drawKeyframes(context, @intCast(width), @intCast(height));
@@ -123,7 +123,6 @@ pub const AudioTimeline = struct {
 
     /// `_draw_scale`: one tick per second, labels on the tens and minutes.
     fn drawScale(self: *Self, cr: *c.cairo_t, width: usize, height: usize) void {
-        const gpa = self.app.gpa;
         const view = &self.app.api.audio_view;
         const h: f64 = @floatFromInt(height);
         const one_second: i64 = 1000;
@@ -151,12 +150,12 @@ pub const AudioTimeline = struct {
                 var probe: [16]u8 = undefined;
                 const long_text = formatMinuteSecond(&probe, pts);
                 const next_x = @round(base.ptsToXLocal(pts + 10 * one_second, width, view.view_start, view.viewSize()));
-                long_fits = painter.textWidth(gpa, cr, long_text) < next_x - x;
+                long_fits = painter.textWidth(cr, long_text) < next_x - x;
             }
 
             var buf: [16]u8 = undefined;
             const label = scaleLabel(pts, long_fits, &buf) orelse continue;
-            painter.drawText(gpa, cr, x + 2, baseline, label);
+            painter.drawText(cr, x + 2, baseline, label);
         }
     }
 

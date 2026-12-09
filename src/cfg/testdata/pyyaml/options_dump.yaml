@@ -16,7 +16,7 @@ basic:
     vim_mode: false
 gui:
     console_history: []
-    current_theme: system-light
+    current_theme: system
     fonts: {}
     grid_columns: {}
     preview_fonts: true

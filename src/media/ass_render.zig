@@ -392,13 +392,21 @@ const Canvas = struct {
     }
 };
 
+/// The `va_list` parameter of libass's message callback as the translated
+/// header spells it: its C type is target specific (a pointer to
+/// `struct __va_list_tag` on x86_64, `char *` on arm64 Darwin).
+const MessageArgs = blk: {
+    const Callback = @typeInfo(@typeInfo(@TypeOf(c.ass_set_message_cb)).@"fn".param_types[1].?).optional.child;
+    break :blk @typeInfo(@typeInfo(Callback).pointer.child).@"fn".param_types[2].?;
+};
+
 /// `AssLibrary._message_cb`: log libass messages at or below
 /// `message_level`. The Python code passed `MSGL_NONE`, which no message
 /// satisfies, so nothing is ever logged. libass wants a C callback anyway.
 fn messageCallback(
     level: c_int,
     fmt: [*c]const u8,
-    args: [*c]c.struct___va_list_tag_1,
+    args: MessageArgs,
     data: ?*anyopaque,
 ) callconv(.c) void {
     _ = level;

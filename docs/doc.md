@@ -1,21 +1,21 @@
 # Default hotkeys
 
-Context refers to the currently focused widget.
+Context refers to the currently focused widget. <kbd>Primary</kbd> is <kbd>Ctrl</kbd> on Linux and <kbd>Cmd</kbd> on macOS.
 
 | Shortcut | Context | Command |
 |:--|:--|:--|
-|<kbd>Ctrl+Shift+N</kbd> | global | <code><a href="#user-content-cmd-new">new</a> </code> |
-|<kbd>Ctrl+O</kbd> | global | <code><a href="#user-content-cmd-open">open</a> </code> |
-|<kbd>Ctrl+S</kbd> | global | <code><a href="#user-content-cmd-save">save</a> </code> |
-|<kbd>Ctrl+Shift+S</kbd> | global | <code><a href="#user-content-cmd-save-as">save-as</a> </code> |
-|<kbd>Ctrl+Q</kbd> | global | <code><a href="#user-content-cmd-quit">quit</a> </code> |
+|<kbd>Primary+Shift+N</kbd> | global | <code><a href="#user-content-cmd-new">new</a> </code> |
+|<kbd>Primary+O</kbd> | global | <code><a href="#user-content-cmd-open">open</a> </code> |
+|<kbd>Primary+S</kbd> | global | <code><a href="#user-content-cmd-save">save</a> </code> |
+|<kbd>Primary+Shift+S</kbd> | global | <code><a href="#user-content-cmd-save-as">save-as</a> </code> |
+|<kbd>Primary+Q</kbd> | global | <code><a href="#user-content-cmd-quit">quit</a> </code> |
 |<kbd>Ctrl+G</kbd> | global | <code><a href="#user-content-cmd-sub-select">sub-select</a> ask-number</code> |
 |<kbd>Ctrl+Shift+G</kbd> | global | <code><a href="#user-content-cmd-sub-select">sub-select</a> ask-time</code> |
 |<kbd>Alt+G</kbd> | global | <code><a href="#user-content-cmd-seek">seek</a> -p=ask</code> |
 |<kbd>Ctrl+K</kbd> | global | <code><a href="#user-content-cmd-sub-select">sub-select</a> one-above</code> |
 |<kbd>Ctrl+J</kbd> | global | <code><a href="#user-content-cmd-sub-select">sub-select</a> one-below</code> |
-|<kbd>Ctrl+A</kbd> | global | <code><a href="#user-content-cmd-sub-select">sub-select</a> all</code> |
-|<kbd>Ctrl+Shift+A</kbd> | global | <code><a href="#user-content-cmd-sub-select">sub-select</a> none</code> |
+|<kbd>Primary+A</kbd> | global | <code><a href="#user-content-cmd-sub-select">sub-select</a> all</code> |
+|<kbd>Primary+Shift+A</kbd> | global | <code><a href="#user-content-cmd-sub-select">sub-select</a> none</code> |
 |<kbd>Alt+1</kbd> | global | <code><a href="#user-content-cmd-play-region">play-region</a> -s=a.s-500ms -e=a.s</code> |
 |<kbd>Alt+2</kbd> | global | <code><a href="#user-content-cmd-play-region">play-region</a> -s=a.s -e=a.s+500ms</code> |
 |<kbd>Alt+3</kbd> | global | <code><a href="#user-content-cmd-play-region">play-region</a> -s=a.e-500ms -e=a.e</code> |
@@ -29,9 +29,9 @@ Context refers to the currently focused widget.
 |<kbd>Ctrl+Shift+,</kbd> | global | <code><a href="#user-content-cmd-seek">seek</a> -p=-500ms -P</code> |
 |<kbd>Ctrl+Shift+.</kbd> | global | <code><a href="#user-content-cmd-seek">seek</a> -p=+500ms -P</code> |
 |<kbd>Ctrl+P</kbd> | global | <code><a href="#user-content-cmd-pause">pause</a> toggle</code> |
-|<kbd>Ctrl+Z</kbd> | global | <code><a href="#user-content-cmd-undo">undo</a> </code> |
-|<kbd>Ctrl+Y</kbd> | global | <code><a href="#user-content-cmd-redo">redo</a> </code> |
-|<kbd>Ctrl+F</kbd> | global | <code><a href="#user-content-cmd-search">search</a> </code> |
+|<kbd>Primary+Z</kbd> | global | <code><a href="#user-content-cmd-undo">undo</a> </code> |
+|<kbd>Primary+Y</kbd> | global | <code><a href="#user-content-cmd-redo">redo</a> </code> |
+|<kbd>Primary+F</kbd> | global | <code><a href="#user-content-cmd-search">search</a> </code> |
 |<kbd>Ctrl+H</kbd> | global | <code><a href="#user-content-cmd-search-and-replace">search-and-replace</a> </code> |
 |<kbd>Ctrl+Shift+Return</kbd> | global | <code><a href="#user-content-cmd-sub-insert">sub-insert</a> --before</code> |
 |<kbd>Ctrl+Return</kbd> | global | <code><a href="#user-content-cmd-sub-insert">sub-insert</a> --after</code> |
@@ -106,8 +106,8 @@ Context refers to the currently focused widget.
 |<kbd>Alt+Right</kbd> | spectrogram | <code><a href="#user-content-cmd-audio-set-sel">audio-set-sel</a> -e=ns.s</code> |
 |<kbd>Alt+Shift+Left</kbd> | spectrogram | <code><a href="#user-content-cmd-audio-set-sel">audio-set-sel</a> -s=-1kf</code> |
 |<kbd>Alt+Shift+Right</kbd> | spectrogram | <code><a href="#user-content-cmd-audio-set-sel">audio-set-sel</a> -e=+1kf</code> |
-|<kbd>Ctrl+C</kbd> | subtitles grid | <code><a href="#user-content-cmd-sub-copy">sub-copy</a> </code> |
-|<kbd>Ctrl+V</kbd> | subtitles grid | <code><a href="#user-content-cmd-sub-paste">sub-paste</a> --after</code> |
+|<kbd>Primary+C</kbd> | subtitles grid | <code><a href="#user-content-cmd-sub-copy">sub-copy</a> </code> |
+|<kbd>Primary+V</kbd> | subtitles grid | <code><a href="#user-content-cmd-sub-paste">sub-paste</a> --after</code> |
 |<kbd>K</kbd> | subtitles grid | <code><a href="#user-content-cmd-sub-select">sub-select</a> one-above</code> |
 |<kbd>J</kbd> | subtitles grid | <code><a href="#user-content-cmd-sub-select">sub-select</a> one-below</code> |
 |<kbd>Shift+Return</kbd> | subtitles grid | <code><a href="#user-content-cmd-sub-insert">sub-insert</a> --before</code> |
@@ -380,7 +380,7 @@ Usage: `set‑playback‑speed expression`
 Changes the GUI color theme.
 
 Usage: `set‑theme theme_name`
-* `theme_name`: name of the theme to change to (can be `dark`, `light`, `system-dark`, `system-light`)
+* `theme_name`: name of the theme to change to (can be `dark`, `light`, `system`, `system-dark`, `system-light`)
 
 ### <a name="cmd-set-volume"></a>`set‑volume`
 Adjusts the video volume.

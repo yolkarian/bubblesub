@@ -57,7 +57,7 @@ _Static_assert(offsetof(bs_registrar, add_menu_item) == 16, "bs_registrar.add_me
 static const uint32_t test_abi_version = BUBBLESUB_PLUGIN_ABI_VERSION;
 
 /* Whether the C plugin saw its own unload hook; logged by the next load so a
- * test can observe that the hook ran (the process keeps the .so loaded). */
+ * test can observe that the hook ran (the process keeps the library loaded). */
 static int unload_count = 0;
 
 /* ------------------------------------------------------------------------- */

@@ -3,12 +3,17 @@
 //! The Qt widgets of the original program painted with `QPainter`; the GTK
 //! port draws with cairo. This module holds the few operations the four
 //! widgets need (fonts and text metrics, framed rectangles, word wrapped
-//! text) so the widget files stay about layout and behaviour.
+//! text) so the widget files stay about layout and behaviour. Text goes
+//! through Pango, which falls back to other fonts for characters the chosen
+//! family lacks; cairo's own text API (`cairo_show_text`) renders a single
+//! face and leaves boxes for them (CJK subtitles with the macOS fonts).
 
+const builtin = @import("builtin");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const c = @import("../gtk.zig").c;
+const themes = @import("../themes.zig");
 const base = @import("base.zig");
 
 /// Points → device pixels at the 96 dpi GTK assumes for point sized fonts.
@@ -25,12 +30,44 @@ pub const FontSpec = struct {
     }
 };
 
-/// Turns `text` into a NUL terminated string for the cairo text API.
+/// Turns `text` into a NUL terminated string for the cairo font API.
 fn z(allocator: Allocator, text: []const u8) [:0]u8 {
-    return allocator.dupeSentinel(u8, text, 0) catch @panic("out of memory measuring text");
+    return allocator.dupeSentinel(u8, text, 0) catch @panic("out of memory selecting a font");
 }
 
-/// `painter.setFont(...)`.
+/// The family of the audio widgets' labels. The original painted them in the
+/// widget's family (`QFont(self.font().family(), …)`); the port uses the
+/// generic "Sans", except on macOS, where that is a thin Helvetica next to
+/// the interface's programming font: there it is the first installed family
+/// of the window font (themes.zig, replaceSystemUiFont). Cairo's font API,
+/// which the metrics come from, takes one family, not Pango's list.
+pub fn labelFamily() []const u8 {
+    if (builtin.os.tag != .macos) return "Sans";
+    if (label_family == null) label_family = installedUiFamily() orelse "Sans";
+    return label_family.?;
+}
+
+var label_family: ?[]const u8 = null;
+var label_family_buffer: [256]u8 = undefined;
+
+fn installedUiFamily() ?[]const u8 {
+    const font = themes.uiFont(&label_family_buffer) orelse return null;
+    var families: [*c][*c]c.PangoFontFamily = null;
+    var count: c_int = 0;
+    c.pango_font_map_list_families(c.pango_cairo_font_map_get_default(), &families, &count);
+    defer c.g_free(@ptrCast(families));
+    var entries = std.mem.splitScalar(u8, font.family, ',');
+    while (entries.next()) |entry| {
+        const name = std.mem.trim(u8, entry, " ");
+        for (families[0..@intCast(count)]) |family| {
+            if (std.ascii.eqlIgnoreCase(std.mem.span(c.pango_font_family_get_name(family)), name)) return name;
+        }
+    }
+    return null;
+}
+
+/// `painter.setFont(...)`: selects the family and size on `cr`, where the
+/// metrics below and the Pango layouts of the text read them back.
 pub fn setFont(allocator: Allocator, cr: *c.cairo_t, spec: FontSpec) void {
     const family = z(allocator, spec.family);
     defer allocator.free(family);
@@ -39,13 +76,28 @@ pub fn setFont(allocator: Allocator, cr: *c.cairo_t, spec: FontSpec) void {
     c.cairo_set_antialias(cr, c.CAIRO_ANTIALIAS_DEFAULT);
 }
 
+/// A Pango layout of `text` in the font [`setFont`] selected on `cr`; the
+/// caller unrefs it.
+fn createLayout(cr: *c.cairo_t, text: []const u8) *c.PangoLayout {
+    const layout = c.pango_cairo_create_layout(cr) orelse @panic("out of memory laying out text");
+    const description = c.pango_font_description_new() orelse @panic("out of memory laying out text");
+    defer c.pango_font_description_free(description);
+    c.pango_font_description_set_family(description, c.cairo_toy_font_face_get_family(c.cairo_get_font_face(cr)));
+    var matrix: c.cairo_matrix_t = undefined;
+    c.cairo_get_font_matrix(cr, &matrix);
+    c.pango_font_description_set_absolute_size(description, matrix.yy * c.PANGO_SCALE);
+    c.pango_layout_set_font_description(layout, description);
+    c.pango_layout_set_text(layout, text.ptr, @intCast(text.len));
+    return layout;
+}
+
 /// Advance width of `text` (`QFontMetrics::width`).
-pub fn textWidth(allocator: Allocator, cr: *c.cairo_t, text: []const u8) f64 {
-    const text_z = z(allocator, text);
-    defer allocator.free(text_z);
-    var extents: c.cairo_text_extents_t = undefined;
-    c.cairo_text_extents(cr, text_z.ptr, &extents);
-    return extents.x_advance;
+pub fn textWidth(cr: *c.cairo_t, text: []const u8) f64 {
+    const layout = createLayout(cr, text);
+    defer c.g_object_unref(layout);
+    var logical: c.PangoRectangle = undefined;
+    c.pango_layout_get_extents(layout, null, &logical);
+    return @as(f64, @floatFromInt(logical.width)) / c.PANGO_SCALE;
 }
 
 pub fn fontExtents(cr: *c.cairo_t) c.cairo_font_extents_t {
@@ -66,11 +118,12 @@ pub fn lineHeight(cr: *c.cairo_t) f64 {
 }
 
 /// `painter.drawText(x, baseline, text)`.
-pub fn drawText(allocator: Allocator, cr: *c.cairo_t, x: f64, baseline: f64, text: []const u8) void {
-    const text_z = z(allocator, text);
-    defer allocator.free(text_z);
-    c.cairo_move_to(cr, x, baseline);
-    c.cairo_show_text(cr, text_z.ptr);
+pub fn drawText(cr: *c.cairo_t, x: f64, baseline: f64, text: []const u8) void {
+    const layout = createLayout(cr, text);
+    defer c.g_object_unref(layout);
+    const layout_baseline = @as(f64, @floatFromInt(c.pango_layout_get_baseline(layout))) / c.PANGO_SCALE;
+    c.cairo_move_to(cr, x, baseline - layout_baseline);
+    c.pango_cairo_show_layout(cr, layout);
 }
 
 /// `painter.drawRect(x, y, w, h)` with an optional brush (fill) and pen
@@ -113,7 +166,6 @@ pub fn drawLine(cr: *c.cairo_t, color: base.Rgba, x1: f64, y1: f64, x2: f64, y2:
 /// Greedy word wrapping: a line takes as many words as fit; a word longer
 /// than the box is broken between characters, like Qt does.
 pub fn drawWrappedText(
-    allocator: Allocator,
     cr: *c.cairo_t,
     text: []const u8,
     x: f64,
@@ -128,9 +180,9 @@ pub fn drawWrappedText(
     var remaining = text;
     var baseline = y + extents.ascent;
     while (remaining.len > 0 and baseline <= y + max_height) {
-        const line_len = fittingPrefix(allocator, cr, remaining, max_width);
+        const line_len = fittingPrefix(cr, remaining, max_width);
         if (line_len == 0) break;
-        drawText(allocator, cr, x, baseline, remaining[0..line_len]);
+        drawText(cr, x, baseline, remaining[0..line_len]);
         baseline += line_height;
         var rest = remaining[line_len..];
         // Skip the spaces the wrap consumed and an explicit line break.
@@ -142,7 +194,7 @@ pub fn drawWrappedText(
 
 /// Byte length of the longest prefix of `text` that fits into `max_width`
 /// and ends on a word boundary when possible.
-fn fittingPrefix(allocator: Allocator, cr: *c.cairo_t, text: []const u8, max_width: f64) usize {
+fn fittingPrefix(cr: *c.cairo_t, text: []const u8, max_width: f64) usize {
     var best: usize = 0;
     var width: f64 = 0;
     var index: usize = 0;
@@ -156,13 +208,13 @@ fn fittingPrefix(allocator: Allocator, cr: *c.cairo_t, text: []const u8, max_wid
         var word_end = index;
         while (word_end < text.len and text[word_end] != ' ' and text[word_end] != '\n') word_end += 1;
         const word = text[index..word_end];
-        const word_width = textWidth(allocator, cr, word);
-        const needed = word_width + (if (index > line_start) textWidth(allocator, cr, " ") else 0.0);
+        const word_width = textWidth(cr, word);
+        const needed = word_width + (if (index > line_start) textWidth(cr, " ") else 0.0);
         if (width + needed <= max_width or best == 0 and index == line_start) {
             if (width + needed > max_width) {
                 // Even the first word does not fit: break it between
                 // characters.
-                return charPrefix(allocator, cr, text[line_start..], max_width) + line_start;
+                return charPrefix(cr, text[line_start..], max_width) + line_start;
             }
             width += needed;
             best = word_end;
@@ -177,7 +229,7 @@ fn fittingPrefix(allocator: Allocator, cr: *c.cairo_t, text: []const u8, max_wid
 
 /// Length of the longest character prefix fitting `max_width` (at least one
 /// character, so the caller always makes progress).
-fn charPrefix(allocator: Allocator, cr: *c.cairo_t, text: []const u8, max_width: f64) usize {
+fn charPrefix(cr: *c.cairo_t, text: []const u8, max_width: f64) usize {
     var index: usize = 0;
     var last_fit: usize = 0;
     while (index < text.len) {
@@ -185,7 +237,7 @@ fn charPrefix(allocator: Allocator, cr: *c.cairo_t, text: []const u8, max_width:
         const advance = std.unicode.utf8ByteSequenceLength(text[index]) catch 1;
         var next = index + advance;
         if (next > text.len) next = text.len;
-        if (textWidth(allocator, cr, text[0..next]) > max_width and last_fit > 0) break;
+        if (textWidth(cr, text[0..next]) > max_width and last_fit > 0) break;
         last_fit = next;
         index = next;
     }
@@ -206,15 +258,15 @@ test "a fitted line never exceeds the width" {
     try testing.expect(lineHeight(cr) >= capHeight(cr));
 
     const word = "hello";
-    const width = textWidth(testing.allocator, cr, word);
+    const width = textWidth(cr, word);
     try testing.expect(width > 0);
 
     // One word fits exactly; a wider box takes the word too.
-    try testing.expectEqual(@as(usize, 5), fittingPrefix(testing.allocator, cr, "hello world", width));
+    try testing.expectEqual(@as(usize, 5), fittingPrefix(cr, "hello world", width));
     // A narrow box breaks the word between characters but makes progress.
-    const narrow = fittingPrefix(testing.allocator, cr, "hello world", width / 3);
+    const narrow = fittingPrefix(cr, "hello world", width / 3);
     try testing.expect(narrow > 0);
     try testing.expect(narrow < 5);
     // A newline always ends the line.
-    try testing.expectEqual(@as(usize, 5), fittingPrefix(testing.allocator, cr, "hello\nworld", 10_000));
+    try testing.expectEqual(@as(usize, 5), fittingPrefix(cr, "hello\nworld", 10_000));
 }

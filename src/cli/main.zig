@@ -7,13 +7,17 @@
 //! adds the session verbs (`start`, `stop`, `sessions`, `batch`, `watch`,
 //! `wait`) and offline help generated from the commands at build time.
 //!
-//! A static Linux program without libc: sockets, `poll` and process
-//! handling go straight to the kernel, so the binary runs on any distro.
+//! On Linux a static program without libc: sockets, `poll` and process
+//! handling go straight to the kernel, so the binary runs on any distro. On
+//! macOS, whose only stable kernel interface is libSystem, the same calls go
+//! through libc (`std.posix.system` picks the layer).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const linux = std.os.linux;
+const sys = std.posix.system;
+const errno = std.posix.errno;
 
 const protocol = @import("protocol");
 const build_info = @import("build_info");
@@ -516,11 +520,10 @@ const App = struct {
         // Relative paths in the arguments are relative to here, not to the
         // session's working directory.
         var cwd_buffer: [4096]u8 = undefined;
-        const cwd_len = linux.getcwd(&cwd_buffer, cwd_buffer.len);
-        if (linux.errno(cwd_len) == .SUCCESS and cwd_len > 0) {
-            const cwd = std.mem.sliceTo(cwd_buffer[0..cwd_len], 0);
+        const cwd_len = std.process.currentPath(self.io, &cwd_buffer) catch 0;
+        if (cwd_len > 0) {
             try js.objectField("cwd");
-            try js.write(cwd);
+            try js.write(cwd_buffer[0..cwd_len]);
         }
         try js.endObject();
     }
@@ -648,7 +651,7 @@ const App = struct {
     fn startGui(self: *App, argv: []const []const u8, name: ?[]const u8) !u8 {
         const dir = try self.runtimeDir();
         const dir_z = try self.arena.dupeSentinel(u8, dir, 0);
-        _ = linux.mkdirat(linux.AT.FDCWD, dir_z, 0o700);
+        _ = sys.mkdirat(sys.AT.FDCWD, dir_z, 0o700);
         const log_path = try std.fmt.allocPrint(self.arena, "{s}/start-gui.log", .{dir});
         const log = Io.Dir.cwd().createFile(self.io, log_path, .{}) catch
             return self.fail("start", .unavailable, try std.fmt.allocPrint(self.arena, "cannot create {s}", .{log_path}), null);
@@ -665,12 +668,13 @@ const App = struct {
 
         const until = self.deadline();
         while (nowMs() < until) {
-            var wait_status: i32 = 0;
-            const reaped = linux.wait4(@intCast(pid), &wait_status, linux.W.NOHANG, null);
-            if (linux.errno(reaped) == .SUCCESS and reaped == pid) {
+            var wait_status: if (builtin.os.tag == .linux) i32 else c_int = 0;
+            const reaped = sys.waitpid(@intCast(pid), &wait_status, sys.W.NOHANG);
+            if (errno(reaped) == .SUCCESS and reaped == pid) {
                 const text = Io.Dir.cwd().readFileAlloc(self.io, log_path, self.arena, .limited(64 * 1024)) catch "";
                 const tail = text[text.len -| 2000..];
-                return self.fail("start", .command_error, try std.fmt.allocPrint(self.arena, "the GUI exited: {s}", .{std.mem.trim(u8, tail, " \n")}), "is DISPLAY or WAYLAND_DISPLAY set?");
+                const hint: ?[]const u8 = if (builtin.os.tag == .linux) "is DISPLAY or WAYLAND_DISPLAY set?" else null;
+                return self.fail("start", .command_error, try std.fmt.allocPrint(self.arena, "the GUI exited: {s}", .{std.mem.trim(u8, tail, " \n")}), hint);
             }
             for (try self.liveSessions()) |record| {
                 const match = if (name) |n| std.mem.eql(u8, record.name, n) else record.pid == pid;
@@ -934,16 +938,19 @@ const Connection = struct {
     pending: std.ArrayList(u8) = .empty,
 
     fn open(gpa: Allocator, path: []const u8) !Connection {
-        var address: linux.sockaddr.un = .{ .path = @splat(0) };
+        var address: sys.sockaddr.un = .{ .path = @splat(0) };
         if (path.len >= address.path.len) return error.NameTooLong;
         @memcpy(address.path[0..path.len], path);
-        const rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
-        if (linux.errno(rc) != .SUCCESS) return error.SocketFailed;
+        // Darwin's `socket` takes no `SOCK_CLOEXEC`; the client never starts a
+        // process while it holds a connection, so nothing could inherit it.
+        const flags = if (builtin.os.tag == .linux) sys.SOCK.STREAM | sys.SOCK.CLOEXEC else sys.SOCK.STREAM;
+        const rc = sys.socket(sys.AF.UNIX, flags, 0);
+        if (errno(rc) != .SUCCESS) return error.SocketFailed;
         const fd: i32 = @intCast(rc);
-        errdefer _ = linux.close(fd);
+        errdefer _ = sys.close(fd);
         while (true) {
-            const connected = linux.connect(fd, &address, @sizeOf(linux.sockaddr.un));
-            switch (linux.errno(connected)) {
+            const connected = sys.connect(fd, @ptrCast(&address), @sizeOf(sys.sockaddr.un));
+            switch (errno(connected)) {
                 .SUCCESS => break,
                 .INTR => continue,
                 else => return error.ConnectFailed,
@@ -953,16 +960,16 @@ const Connection = struct {
     }
 
     fn close(self: Connection) void {
-        _ = linux.close(self.fd);
+        _ = sys.close(self.fd);
     }
 
     fn writeAll(self: *Connection, bytes: []const u8) !void {
         var rest = bytes;
         while (rest.len > 0) {
             // `MSG_NOSIGNAL`: a session that went away must not kill us.
-            const rc = linux.sendto(self.fd, rest.ptr, rest.len, linux.MSG.NOSIGNAL, null, 0);
-            switch (linux.errno(rc)) {
-                .SUCCESS => rest = rest[rc..],
+            const rc = sys.sendto(self.fd, rest.ptr, rest.len, sys.MSG.NOSIGNAL, null, 0);
+            switch (errno(rc)) {
+                .SUCCESS => rest = rest[@intCast(rc)..],
                 .INTR => continue,
                 else => return error.ConnectionLost,
             }
@@ -984,22 +991,22 @@ const Connection = struct {
                 if (remaining <= 0) return error.Timeout;
                 timeout = @intCast(@min(remaining, std.math.maxInt(i32)));
             }
-            var fds = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN }};
-            const ready = linux.poll(&fds, 1, timeout);
-            switch (linux.errno(ready)) {
+            var fds = [_]sys.pollfd{.{ .fd = self.fd, .events = sys.POLL.IN, .revents = 0 }};
+            const ready = sys.poll(&fds, 1, timeout);
+            switch (errno(ready)) {
                 .SUCCESS => if (ready == 0) return error.Timeout,
                 .INTR => continue,
                 else => return error.ConnectionLost,
             }
             var chunk: [64 * 1024]u8 = undefined;
-            const n = linux.read(self.fd, &chunk, chunk.len);
-            switch (linux.errno(n)) {
+            const n = sys.read(self.fd, &chunk, chunk.len);
+            switch (errno(n)) {
                 .SUCCESS => {},
                 .INTR, .AGAIN => continue,
                 else => return error.ConnectionLost,
             }
             if (n == 0) return error.ConnectionClosed;
-            try self.pending.appendSlice(self.gpa, chunk[0..n]);
+            try self.pending.appendSlice(self.gpa, chunk[0..@intCast(n)]);
         }
     }
 };
@@ -1010,39 +1017,39 @@ fn readUntilEof(arena: Allocator, fd: i32, until: i64) ![]u8 {
     while (true) {
         const remaining = until - nowMs();
         if (remaining <= 0) return error.Timeout;
-        var fds = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN }};
-        const ready = linux.poll(&fds, 1, @intCast(@min(remaining, std.math.maxInt(i32))));
-        switch (linux.errno(ready)) {
+        var fds = [_]sys.pollfd{.{ .fd = fd, .events = sys.POLL.IN, .revents = 0 }};
+        const ready = sys.poll(&fds, 1, @intCast(@min(remaining, std.math.maxInt(i32))));
+        switch (errno(ready)) {
             .SUCCESS => if (ready == 0) return error.Timeout,
             .INTR => continue,
             else => return error.ReadFailed,
         }
         var chunk: [4096]u8 = undefined;
-        const n = linux.read(fd, &chunk, chunk.len);
-        switch (linux.errno(n)) {
+        const n = sys.read(fd, &chunk, chunk.len);
+        switch (errno(n)) {
             .SUCCESS => {},
             .INTR, .AGAIN => continue,
             else => return error.ReadFailed,
         }
         if (n == 0) return data.items;
-        try data.appendSlice(arena, chunk[0..n]);
+        try data.appendSlice(arena, chunk[0..@intCast(n)]);
     }
 }
 
 fn isExecutable(arena: Allocator, path: []const u8) bool {
     const path_z = arena.dupeSentinel(u8, path, 0) catch return false;
-    return linux.errno(linux.faccessat(linux.AT.FDCWD, path_z, linux.X_OK, 0)) == .SUCCESS;
+    return errno(sys.faccessat(sys.AT.FDCWD, path_z, sys.X_OK, 0)) == .SUCCESS;
 }
 
 fn nowMs() i64 {
-    var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
+    var ts: sys.timespec = undefined;
+    _ = sys.clock_gettime(.MONOTONIC, &ts);
     return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1_000_000);
 }
 
 fn sleepMs(ms: i64) void {
-    const ts: linux.timespec = .{ .sec = @intCast(@divTrunc(ms, 1000)), .nsec = @intCast(@mod(ms, 1000) * 1_000_000) };
-    _ = linux.nanosleep(&ts, null);
+    const ts: sys.timespec = .{ .sec = @intCast(@divTrunc(ms, 1000)), .nsec = @intCast(@mod(ms, 1000) * 1_000_000) };
+    _ = sys.nanosleep(&ts, null);
 }
 
 /// Whether `items` is a non-empty list of objects with scalar values.

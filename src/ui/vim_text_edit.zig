@@ -789,7 +789,8 @@ pub const VimTextEdit = struct {
     }
 
     /// Sets the font of the view (`QFont` of the original) through a
-    /// per-widget CSS provider.
+    /// per-widget CSS provider; `null` drops it, so the view shows the window
+    /// font like a Qt text edit without its own font.
     pub fn setFont(self: *VimTextEdit, family: ?[]const u8, point_size: ?i32) void {
         const gpa = self.gpa;
         if (self.font_provider) |provider| {
@@ -800,9 +801,11 @@ pub const VimTextEdit = struct {
             c.g_object_unref(@ptrCast(provider));
             self.font_provider = null;
         }
+        const font_family = family orelse return;
+        const font_size = point_size orelse return;
         const css = std.fmt.allocPrint(gpa, "textview {{ font-family: \"{s}\"; font-size: {d}pt; }}", .{
-            family orelse "sans",
-            point_size orelse 10,
+            font_family,
+            font_size,
         }) catch return;
         defer gpa.free(css);
 

@@ -113,11 +113,7 @@ pub const GuiImpl = struct {
         // to be copied before it enters the option tree.
         const name_copy = app.gpa.dupe(u8, kind.name()) catch return;
         app.cfg.opt.put("gui.current_theme", .{ .string = name_copy }) catch app.gpa.free(name_copy);
-        // `apply_theme` → `self.parent().update()` and every widget's
-        // `changeEvent`: panels that cache palette colours re-read them and
-        // the custom-drawn widgets repaint with the new colours.
-        if (app.panels) |panels| panels.subs_grid.refreshPalette();
-        if (app.window != null) gtk.queueDrawTree(app.window);
+        app.themeChanged();
     }
 
     // --- message and file dialogs --------------------------------------

@@ -101,7 +101,7 @@ pub fn runtimeDir(gpa: Allocator, environ: *const std.process.Environ.Map) Alloc
     if (environ.get("XDG_RUNTIME_DIR")) |dir| {
         if (dir.len > 0) return std.fs.path.join(gpa, &.{ dir, "bubblesub" });
     }
-    return std.fmt.allocPrint(gpa, "/tmp/bubblesub-{d}", .{std.os.linux.getuid()});
+    return std.fmt.allocPrint(gpa, "/tmp/bubblesub-{d}", .{std.posix.system.getuid()});
 }
 
 pub fn socketPath(gpa: Allocator, dir: []const u8, name: []const u8) Allocator.Error![]u8 {
@@ -132,11 +132,8 @@ pub const SessionRecord = struct {
 /// Whether a process with `pid` exists (signal 0).
 pub fn processExists(pid: i64) bool {
     if (pid <= 0 or pid > std.math.maxInt(i32)) return false;
-    const rc = std.os.linux.kill(@intCast(pid), @fromBackingInt(@intCast(0)));
-    return switch (std.os.linux.errno(rc)) {
-        .SUCCESS, .PERM => true,
-        else => false,
-    };
+    std.posix.kill(@intCast(pid), @fromBackingInt(@intCast(0))) catch |err| return err == error.PermissionDenied;
+    return true;
 }
 
 test "session names" {
@@ -172,6 +169,6 @@ test "runtime dir" {
 }
 
 test "the current process exists" {
-    try std.testing.expect(processExists(std.os.linux.getpid()));
+    try std.testing.expect(processExists(std.posix.system.getpid()));
     try std.testing.expect(!processExists(0));
 }

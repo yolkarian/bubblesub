@@ -20,6 +20,7 @@
 //! (`video.subs_sync_interval`) fires.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
 const api = @import("api");
@@ -85,10 +86,22 @@ pub fn parseTrackList(alloc: Allocator, json: []const u8) ![]Track {
 
 /// `get_proc_addr`: resolves GL entry points for the render context.
 fn getProcAddress(_: ?*anyopaque, name: [*c]const u8) callconv(.c) ?*anyopaque {
-    if (c.epoxy_eglGetCurrentContext.?() != null) {
-        return @ptrCast(@constCast(c.epoxy_eglGetProcAddress.?(name)));
+    if (builtin.os.tag == .macos) {
+        // GDK's macOS backend drives CGL: the entry points are the exports
+        // of OpenGL.framework (what mpv's Cocoa example resolves too).
+        const framework = struct {
+            var handle: ?*anyopaque = null;
+        };
+        if (framework.handle == null) {
+            framework.handle = std.c.dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", .{ .LAZY = true });
+        }
+        return std.c.dlsym(framework.handle orelse return null, name);
+    } else {
+        if (c.epoxy_eglGetCurrentContext.?() != null) {
+            return @ptrCast(@constCast(c.epoxy_eglGetProcAddress.?(name)));
+        }
+        return @ptrCast(@constCast(c.epoxy_glXGetProcAddressARB.?(name)));
     }
-    return @ptrCast(@constCast(c.epoxy_glXGetProcAddressARB.?(name)));
 }
 
 /// The player widget (`MpvWidget`).

@@ -67,6 +67,25 @@ pub const App = struct {
     pub fn windowPtr(self: *App) gtk.OptionalWidget {
         return self.window;
     }
+
+    /// After the theme changed (`apply_theme` → `self.parent().update()` and
+    /// every widget's `changeEvent`): panels that cache palette colours
+    /// re-read them and the custom-drawn widgets repaint.
+    pub fn themeChanged(self: *App) void {
+        if (self.panels) |panels| panels.subs_grid.refreshPalette();
+        if (self.window != null) gtk.queueDrawTree(self.window);
+    }
+
+    /// `themes.watchDesktop` callback: the `system` theme follows the
+    /// desktop's switch between light and dark.
+    pub fn onDesktopChange(data: ?*anyopaque) void {
+        const self: *App = @ptrCast(@alignCast(data.?));
+        const switched = self.theme.followDesktop(self.gpa) catch |err| {
+            self.api.log.err("problem following the dark mode: {s}", .{@errorName(err)});
+            return;
+        };
+        if (switched) self.themeChanged();
+    }
 };
 
 /// Adapter so `views.ViewManager` can look widgets up through an `App`.

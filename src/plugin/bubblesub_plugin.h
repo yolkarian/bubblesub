@@ -1,11 +1,11 @@
 /*
  * bubblesub plugin ABI, version 2.
  *
- * A plugin is a shared library (Linux: `*.so`) placed in
+ * A plugin is a shared library (Linux: `*.so`, macOS: `*.dylib`) placed in
  * `$XDG_CONFIG_HOME/bubblesub/scripts/`. bubblesub scans that directory on
  * startup and whenever the `reload-cmds` command runs (the "Reload plugins"
- * menu entry), loads every file whose name ends in `.so` in sorted order and
- * keeps it loaded until the next rescan.
+ * menu entry), loads every file whose name ends in the platform's suffix in
+ * sorted order and keeps it loaded until the next rescan.
  *
  * A plugin exports two or three symbols:
  *

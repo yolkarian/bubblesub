@@ -3,7 +3,8 @@
 //! The configuration stores Qt style shortcut strings (`Ctrl+Shift+Return`,
 //! `Alt+[`, `,`, …). This module translates them into a GDK keyval plus a
 //! modifier mask and installs a single key controller on the window that
-//! dispatches to the command line bound to the shortcut.
+//! dispatches to the command line bound to the shortcut. `Primary` is the
+//! platform's main shortcut modifier: Cmd on macOS, Ctrl elsewhere.
 //!
 //! Precedence follows `HotkeyManager._set_hotkey`: a shortcut may be bound in
 //! several contexts at once; when it fires, the innermost context that
@@ -11,6 +12,7 @@
 //! back to the global context.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
 const cfg = @import("cfg");
@@ -25,7 +27,7 @@ pub const Shortcut = struct {
     /// GDK keyval (`gdk_keyval_from_name` result / `GDK_KEY_*`).
     keyval: u32,
     /// Required modifier bits (`GDK_SHIFT_MASK`, `GDK_CONTROL_MASK`,
-    /// `GDK_ALT_MASK`, `GDK_SUPER_MASK`).
+    /// `GDK_ALT_MASK`, `GDK_SUPER_MASK`, `GDK_META_MASK`).
     modifiers: u32,
 
     pub fn eql(a: Shortcut, b: Shortcut) bool {
@@ -50,7 +52,15 @@ const modifiers = [_]Modifier{
     .{ .mask = c.GDK_SHIFT_MASK, .canonical = "Shift" },
     .{ .mask = c.GDK_ALT_MASK, .canonical = "Alt" },
     .{ .mask = c.GDK_SUPER_MASK, .canonical = "Super" },
+    // GDK reports the Command key of a Mac keyboard as Meta.
+    .{ .mask = c.GDK_META_MASK, .canonical = if (is_macos) "Cmd" else "Meta" },
 };
+
+const is_macos = builtin.os.tag == .macos;
+
+/// The modifier `Primary` stands for: Cmd on macOS, Ctrl elsewhere (GTK 3's
+/// `<Primary>`; GTK 4 dropped the mapping).
+pub const primary_mask: u32 = if (is_macos) c.GDK_META_MASK else c.GDK_CONTROL_MASK;
 
 /// Single characters whose GDK keyval is not the Unicode value of the
 /// character printed in the configuration file (they need Shift on a US
@@ -167,8 +177,9 @@ fn shiftPair(keyval: u32) ?ShiftPair {
 
 /// Parses a Qt style shortcut string into a GDK keyval and modifier mask.
 ///
-/// Supported syntax: `+`-separated modifiers (`Ctrl`, `Shift`, `Alt`, `Meta`,
-/// `Super`) followed by exactly one key, which is either a named key
+/// Supported syntax: `+`-separated modifiers (`Ctrl`, `Shift`, `Alt`, `Meta`
+/// or `Cmd`, `Super`, and `Primary`, which is Cmd on macOS and Ctrl
+/// elsewhere) followed by exactly one key, which is either a named key
 /// (`Return`, `Delete`, `F3`, …) or a single character (`,`, `[`, `{`, …).
 /// Modifier names are case insensitive and the last key wins if a string
 /// repeats one (`QKeySequence` semantics).
@@ -213,7 +224,9 @@ fn modifierByName(text: []const u8) ?u32 {
     for (modifiers) |modifier| {
         if (std.ascii.eqlIgnoreCase(text, modifier.canonical)) return modifier.mask;
     }
+    if (std.ascii.eqlIgnoreCase(text, "primary")) return primary_mask;
     if (std.ascii.eqlIgnoreCase(text, "meta")) return c.GDK_META_MASK;
+    if (std.ascii.eqlIgnoreCase(text, "cmd")) return c.GDK_META_MASK;
     return null;
 }
 
@@ -256,12 +269,11 @@ fn keyByName(text: []const u8) ParseError!u32 {
 }
 
 /// Renders a shortcut back into the canonical configuration spelling
-/// (`Ctrl+Shift+Return`, `F3`, `,`).
+/// (`Ctrl+Shift+Return`, `F3`, `,`; Command is `Cmd` on macOS).
 pub fn formatShortcut(w: *std.Io.Writer, shortcut: Shortcut) std.Io.Writer.Error!void {
     for (modifiers) |modifier| {
         if (shortcut.modifiers & modifier.mask != 0) try w.print("{s}+", .{modifier.canonical});
     }
-    if (shortcut.modifiers & c.GDK_META_MASK != 0) try w.writeAll("Meta+");
     if (shortcut.keyval >= c.GDK_KEY_F1 and shortcut.keyval <= c.GDK_KEY_F35) {
         try w.print("F{d}", .{shortcut.keyval - c.GDK_KEY_F1 + 1});
         return;
@@ -289,14 +301,14 @@ pub fn keyName(keyval: u32) ?[]const u8 {
         if (std.ascii.isAlphanumeric(@intCast(keyval))) {
             const ch: u8 = @intCast(keyval);
             if (std.ascii.isDigit(ch)) return DIGITS[ch - '0' ..][0..1];
-            return LETTERS[std.ascii.toLower(ch) - 'a' ..][0..1];
+            return LETTERS[std.ascii.toUpper(ch) - 'A' ..][0..1];
         }
     }
     return null;
 }
 
 const DIGITS = "0123456789";
-const LETTERS = "abcdefghijklmnopqrstuvwxyz";
+const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 /// Canonical spelling of an entry of `named_keys`, so that aliases
 /// (`enter`, `esc`, `del`) format as the name the configuration uses.
@@ -347,13 +359,28 @@ const ignored_modifiers: u32 = c.GDK_LOCK_MASK | c.GDK_BUTTON1_MASK |
 /// Qt keys match characters: `Ctrl+{` needs Shift even though the
 /// configuration does not spell it, and `Shift+.` fires for the `>` GDK
 /// reports. `physicalModifiers` adds the implicit Shift and `sameKey`
-/// compares the keys through the shifted/unshifted pair table.
+/// compares the keys through the shifted/unshifted pair table. On macOS the
+/// caller passes the keyval of [`shortcutKeyval`].
 pub fn matches(shortcut: Shortcut, keyval: u32, state: u32) bool {
     if (keyval == 0) return false;
     const pressed = state & ~ignored_modifiers;
     const wanted = (shortcut.modifiers | requiredShift(shortcut.keyval)) & ~ignored_modifiers;
     if (pressed != wanted) return false;
     return sameKey(shortcut.keyval, keyval);
+}
+
+/// The keyval a key event is matched against shortcuts with.
+///
+/// macOS composes a character from Option+key (Option+G types `©`, Option+E
+/// is a dead key), so the event of `Alt+G` carries the composed keyval. With
+/// Alt held, the hardware key is translated again without Alt to recover the
+/// key the shortcut names. Elsewhere Alt does not change the keyval.
+pub fn shortcutKeyval(display: ?*c.GdkDisplay, keyval: u32, keycode: u32, state: u32) u32 {
+    if (!is_macos or state & c.GDK_ALT_MASK == 0) return keyval;
+    var plain: c.guint = 0;
+    const plain_state: c.GdkModifierType = @intCast(state & ~@as(u32, c.GDK_ALT_MASK));
+    if (c.gdk_display_translate_key(display, keycode, plain_state, 0, &plain, null, null, null) == 0) return keyval;
+    return plain;
 }
 
 /// Shift the shortcut implies but does not spell (`Ctrl+{`, `Ctrl+!`).
@@ -620,4 +647,17 @@ test "shortcut formatting round trips" {
     w = .fixed(&buf);
     try w.print("{f}", .{try parseShortcut("Shift+F3")});
     try testing.expectEqualStrings("Shift+F3", w.buffered());
+}
+
+test "Primary is Cmd on macOS and Ctrl elsewhere, in matching and in labels" {
+    const primary_o = try parseShortcut("Primary+O");
+    try testing.expect(matches(primary_o, c.GDK_KEY_o, primary_mask));
+    try testing.expect(!matches(primary_o, c.GDK_KEY_o, if (is_macos) c.GDK_CONTROL_MASK else c.GDK_META_MASK));
+
+    var buf: [64]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try w.print("{f}", .{try parseShortcut("Primary+Shift+S")});
+    try testing.expectEqualStrings(if (is_macos) "Shift+Cmd+S" else "Ctrl+Shift+S", w.buffered());
+    // The label spelling parses back to the same shortcut.
+    try testing.expect((try parseShortcut(w.buffered())).eql(try parseShortcut("Primary+Shift+S")));
 }

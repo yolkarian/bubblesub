@@ -26,6 +26,7 @@ const util = @import("util");
 const protocol = @import("protocol");
 
 const runner_mod = @import("runner.zig");
+const session = @import("session.zig");
 const describe = @import("describe.zig");
 const main_loop = util.main_loop;
 
@@ -152,7 +153,7 @@ pub const Server = struct {
         _ = condition;
         const self: *Server = @ptrCast(@alignCast(data.?));
         while (true) {
-            const client_fd = std.c.accept4(fd, null, null, std.c.SOCK.CLOEXEC | std.c.SOCK.NONBLOCK);
+            const client_fd = session.acceptNonblocking(fd);
             if (client_fd < 0) break;
             self.addClient(client_fd) catch {
                 _ = std.c.close(client_fd);
@@ -817,7 +818,7 @@ fn listenUnix(gpa: Allocator, path: []const u8) !c_int {
     const path_z = try gpa.dupeSentinel(u8, path, 0);
     defer gpa.free(path_z);
 
-    const fd = std.c.socket(std.c.AF.UNIX, std.c.SOCK.STREAM | std.c.SOCK.CLOEXEC | std.c.SOCK.NONBLOCK, 0);
+    const fd = session.unixSocket(true);
     if (fd < 0) return error.SocketFailed;
     errdefer _ = std.c.close(fd);
     // The registration checked that no live session owns the name.

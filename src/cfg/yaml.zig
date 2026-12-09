@@ -1118,7 +1118,7 @@ test "parse the built-in options.yaml" {
     try testing.expectEqualStrings("dynamic", value.get("audio").?.get("auto_view_style").?.string);
     try testing.expectEqual(true, value.get("audio").?.get("auto_sel_subtitle").?.boolean);
     try testing.expectEqualStrings("en", value.get("gui").?.get("spell_check").?.string);
-    try testing.expectEqualStrings("system-light", value.get("gui").?.get("current_theme").?.string);
+    try testing.expectEqualStrings("system", value.get("gui").?.get("current_theme").?.string);
 }
 
 test "emit the built-in options tree exactly like PyYAML" {

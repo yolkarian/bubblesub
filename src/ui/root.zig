@@ -34,6 +34,7 @@ pub const audio = @import("audio/main.zig");
 pub const video = @import("video.zig");
 pub const color_picker = @import("color_picker.zig");
 pub const font_combo_box = @import("font_combo_box.zig");
+pub const macos = @import("macos.zig");
 pub const dialogs = struct {
     pub const common = @import("dialogs/common.zig");
     pub const file_properties = @import("dialogs/file_properties.zig");

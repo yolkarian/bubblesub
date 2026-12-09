@@ -112,7 +112,7 @@ pub const MainWindow = struct {
 
         // The action group of the menu lives on the window, so the bar is
         // created after the window exists.
-        const menu_bar = try menu.MenuBar.create(gpa, app.api, &app.theme, window);
+        const menu_bar = try menu.MenuBar.create(gpa, app.api, window);
         errdefer menu_bar.destroy();
 
         self.* = .{
@@ -176,7 +176,8 @@ pub const MainWindow = struct {
         gtk.boxAppend(wrapper, @ptrCast(@alignCast(self.main_splitter)));
         c.gtk_widget_set_vexpand(wrapper, gtk.TRUE);
 
-        gtk.boxAppend(self.root_box, menu_bar.root());
+        // macOS shows the menu at the top of the screen instead.
+        if (menu_bar.root()) |bar| gtk.boxAppend(self.root_box, bar);
         gtk.boxAppend(self.root_box, wrapper);
         c.gtk_widget_set_vexpand(wrapper, gtk.TRUE);
         gtk.boxAppend(self.root_box, status_bar.root());
@@ -547,7 +548,7 @@ fn onCloseRequest(_: ?*c.GObject, data: ?*anyopaque) callconv(.c) c.gboolean {
 fn onKeyPressed(
     _: ?*c.GtkEventControllerKey,
     keyval: c.guint,
-    _: c.guint,
+    keycode: c.guint,
     state: c.GdkModifierType,
     data: ?*anyopaque,
 ) callconv(.c) c.gboolean {
@@ -563,7 +564,8 @@ fn onKeyPressed(
     }
 
     const context = self.focusContext();
-    if (self.hotkeys.activate(context, keyval, state)) return gtk.TRUE;
+    const key = hotkeys_mod.shortcutKeyval(c.gtk_widget_get_display(self.window), keyval, keycode, state);
+    if (self.hotkeys.activate(context, key, state)) return gtk.TRUE;
     return gtk.FALSE;
 }
 

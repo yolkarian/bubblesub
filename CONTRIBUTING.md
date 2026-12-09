@@ -6,7 +6,7 @@
     ./zig-out/bin/bubblesub
     ```
     You need Zig 0.17 and the development packages listed in
-    [README.md](README.md).
+    [README.md](README.md) (Debian/Ubuntu packages or Homebrew on macOS).
 
 - To run via Docker:
     ```
@@ -67,9 +67,11 @@ and its own `test-<module>` step, declared in `build.zig` (`mods`):
 | `protocol` | the CLI's wire contract (pure Zig, shared with the client) | — |
 | `control` | control server, CLI runner, headless frontend | — |
 
-`src/cli/` is not a module of the editor: it is `bubblesub-cli`, a static
-executable built from `protocol` and a manifest of the commands that
-`src/cli/gen.zig` writes at build time (with `docs/skill/bubblesub-cli/SKILL.md`).
+`src/cli/` is not a module of the editor: it is `bubblesub-cli`, an executable
+built from `protocol` and a manifest of the commands that `src/cli/gen.zig`
+writes at build time (with `docs/skill/bubblesub-cli/SKILL.md`). On Linux it is
+static and talks to the kernel directly; on macOS the same calls go through
+libSystem (`std.posix.system`).
 A new command needs a `category` and a `kind` (see `api.Command`) and `value_type`
 on arguments that are times, selections or paths; `zig build docs skill`
 refreshes the generated documentation.
@@ -104,6 +106,16 @@ Rules of thumb, the same ones the Python program followed:
   headless (`zig build test-ui` runs without a display): a test that needs
   GTK skips itself when `gtk_init_check` fails, and the Docker test image
   runs it under Xvfb.
+- Linux and macOS (arm64) build from the same sources. A platform difference
+  is a `builtin.os.tag` check at the place that needs it (the GL entry points
+  of the mpv renderer, the plugin suffix, the Option key, the default UI
+  font, the menu bar, which is the system one on macOS, the dark mode, which
+  GTK does not learn from macOS); what GTK does not cover on macOS goes
+  through `src/ui/macos.zig` (CoreFoundation and the Objective-C runtime:
+  notifications, defaults, `NSApp.appearance`, and the environment that
+  points GLib, GTK and aspell at the app bundle's data). The macOS CI job
+  runs the same `zig build test` and smoke run, then builds and verifies the
+  app bundle (`pack/macos/build-app.sh`).
 
 ## Plugin development
 

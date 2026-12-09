@@ -8,7 +8,7 @@
 //
 // Build (from this directory):
 //
-//     zig build                    # -> zig-out/lib/libsub_swap.so
+//     zig build                    # -> zig-out/lib/libsub_swap.so (.dylib on macOS)
 //
 // Install: copy the library into the plugin directory and reload:
 //
@@ -16,8 +16,9 @@
 //     cp zig-out/lib/libsub_swap.so \
 //        "${XDG_CONFIG_HOME:-$HOME/.config}/bubblesub/scripts/"
 //
-// then run `reload-cmds` (menu: Plugins → Reload plugins) or restart
-// bubblesub. Use `reload-cmds` after every rebuild.
+// (on macOS copy `zig-out/lib/libsub_swap.dylib` instead), then run
+// `reload-cmds` (menu: Plugins → Reload plugins) or restart bubblesub. Use
+// `reload-cmds` after every rebuild.
 //
 // A C or C++ plugin is written against `src/plugin/bubblesub_plugin.h` in the
 // bubblesub source tree and built the same way: any shared library exporting

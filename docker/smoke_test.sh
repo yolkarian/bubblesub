@@ -2,13 +2,15 @@
 # Headless smoke run of the real editor, the successor of the old
 # `tests/test_run.py`:
 #
-#   1. start `bubblesub` on an empty file under the X server in $DISPLAY,
+#   1. start `bubblesub` on an empty file under the X server in $DISPLAY
+#      (or the window server of the logged-in session on macOS),
 #   2. wait 4 s and check that it is still running,
 #   3. send SIGTERM and check that it shuts down cleanly (exit status 0).
 #
 # A crash during start-up, a hang, or a non-zero exit after the signal all
 # fail the script. Run it inside the `tests` image (the entry point starts
-# Xvfb) or from a dev container with an X server running.
+# Xvfb), from a dev container with an X server running, or on macOS with
+# `BUBBLESUB_BIN=zig-out/bin/bubblesub`.
 set -eu
 
 BIN=${BUBBLESUB_BIN:-/bubblesub/zig-out/bin/bubblesub}

@@ -5,6 +5,7 @@
 #   just run       # the editor in the tests image, with the host's X11/PulseAudio
 #   just docs      # regenerate docs/doc.md
 #   just portable  # portable Linux tarball in dist/ (built and verified in Docker)
+#   just macos-app # macOS app bundle and disk image in dist/ (native, Homebrew)
 
 # Native builds need Zig 0.17 and the GTK/mpv/ffms2/enchant/libass dev packages
 # (see README.md); everything below runs inside the dev container instead.
@@ -46,6 +47,11 @@ docs:
 # verifies the bundle in a bare image without any of the editor's libraries.
 portable *args:
     ./pack/build-bundle.sh {{args}}
+
+# macOS app bundle and disk image, built natively from the Homebrew libraries
+# and verified with Homebrew hidden from the editor (pack/macos/verify-app.sh).
+macos-app *args:
+    ./pack/macos/build-app.sh {{args}}
 
 # `zig fmt` over everything the build compiles.
 fmt:

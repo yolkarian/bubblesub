@@ -386,17 +386,6 @@ test "spectrogram column of the sample's sine peaks at 1 kHz" {
     try testing.expect(@abs(round_trip - block_idx) <= 1);
 }
 
-test "spectrogram colour table blends the theme colours" {
-    const table = spectrogram.generateColorTable(
-        spectrogram.rgb(32, 32, 32),
-        spectrogram.rgb(224, 224, 224),
-    );
-    try testing.expectEqual(spectrogram.rgb(32, 32, 32), table[0]);
-    try testing.expectEqual(spectrogram.rgb(224, 224, 224), table[255]);
-    // 32 + (224 - 32) * 128 / 255 = 128.4 -> 128
-    try testing.expectEqual(spectrogram.rgb(128, 128, 128), table[128]);
-}
-
 test "png round trip of a decoded video frame" {
     const gpa = testing.allocator;
     var sample = try Sample.init(gpa);

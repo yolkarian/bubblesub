@@ -168,7 +168,8 @@ pub fn writeHotkeysDocumentation(
     }
 
     try w.writeAll("# Default hotkeys\n\n");
-    try w.writeAll("Context refers to the currently focused widget.\n\n");
+    try w.writeAll("Context refers to the currently focused widget. ");
+    try w.writeAll("<kbd>Primary</kbd> is <kbd>Ctrl</kbd> on Linux and <kbd>Cmd</kbd> on macOS.\n\n");
 
     const table = try makeTable(
         gpa,

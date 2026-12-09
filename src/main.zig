@@ -11,6 +11,7 @@
 //! Both start the control server (`src/control`) unless `--no-control`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -148,6 +149,7 @@ pub fn main(init: std.process.Init) !void {
         return;
     };
     defer freeArgs(arena, &args);
+    if (builtin.os.tag == .macos) ui.macos.useAppBundle(gpa, io);
 
     if (args.wipe_cache) wipeCache(gpa, io, init.environ_map.*);
 
@@ -270,6 +272,7 @@ fn runGtk(state: *Startup) !c_int {
     const application = c.gtk_application_new("net.marcinkurczewski.bubblesub", c.G_APPLICATION_NON_UNIQUE);
     defer c.g_object_unref(@ptrCast(application));
     c.g_set_prgname("bubblesub");
+    if (builtin.os.tag == .macos) ui.macos.suppressEditMenuExtras();
     _ = gtk.connect(application, "startup", onStartup, state);
     _ = gtk.connect(application, "activate", onActivate, state);
     _ = gtk.connect(application, "shutdown", onShutdown, state);
@@ -294,7 +297,7 @@ fn runGtk(state: *Startup) !c_int {
 }
 
 /// `Application.__init__` + `Api(args)` + `Logger(api)`.
-fn onStartup(_: ?*c.GObject, data: ?*anyopaque) callconv(.c) void {
+fn onStartup(application: ?*c.GObject, data: ?*anyopaque) callconv(.c) void {
     const state: *Startup = @ptrCast(@alignCast(data.?));
     const gpa = state.gpa;
 
@@ -330,6 +333,19 @@ fn onStartup(_: ?*c.GObject, data: ?*anyopaque) callconv(.c) void {
     state.api.cmd.reloadCommands() catch |err| {
         state.api.log.err("problem loading commands: {s}", .{@errorName(err)});
     };
+
+    // `app.quit`: the Quit item (Cmd+Q) of the application menu GTK builds on
+    // macOS activates it. It runs the `quit` command, which asks about unsaved
+    // changes like every other way of quitting.
+    const quit_action = c.g_simple_action_new("quit", null);
+    _ = gtk.connect(quit_action, "activate", onQuitAction, state);
+    c.g_action_map_add_action(@ptrCast(application), @ptrCast(quit_action));
+    c.g_object_unref(@ptrCast(quit_action));
+}
+
+fn onQuitAction(_: ?*c.GSimpleAction, _: ?*c.GVariant, data: ?*anyopaque) callconv(.c) void {
+    const state: *Startup = @ptrCast(@alignCast(data.?));
+    state.api.cmd.runCmdline("quit");
 }
 
 /// Reload hook of the command API: (re)registers the core command list, then
@@ -373,7 +389,7 @@ fn initApp(state: *Startup, application: *c.GtkApplication) !void {
     // `ThemeManager.__init__`: `apply_theme(opt["gui"]["current_theme"],
     // force=True)`.
     const theme_name = state.config.opt.getString("gui.current_theme");
-    try app.theme.apply(gpa, ui.themes.ThemeKind.fromName(theme_name) orelse .system_light);
+    try app.theme.apply(gpa, ui.themes.ThemeKind.fromName(theme_name) orelse .system);
 
     const window = try ui.main_window.MainWindow.create(app, application);
     state.window = window;
@@ -388,6 +404,7 @@ fn initApp(state: *Startup, application: *c.GtkApplication) !void {
     };
 
     c.gtk_window_present(@ptrCast(window.window));
+    ui.themes.watchDesktop(ui.app.App.onDesktopChange, app);
 
     // `api.cfg.opt.changed.connect(save_config)`.
     try state.api.cfg.opt.changed.connect(gpa, state, onOptionsChanged);
@@ -473,6 +490,7 @@ fn destroy(state: *Startup) void {
     }
     state.api.session = .{};
     state.api.cfg.opt.changed.disconnectAll(state);
+    ui.themes.unwatchDesktop();
     if (state.window) |window| {
         window.destroy();
         state.window = null;

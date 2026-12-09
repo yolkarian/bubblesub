@@ -3,6 +3,7 @@
 //! The layout is `protocol.zig`'s; `bubblesub-cli` reads the same files.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -155,8 +156,40 @@ fn canConnect(gpa: Allocator, path: []const u8) bool {
     var address: std.c.sockaddr.un = .{ .path = @splat(0) };
     if (path.len >= address.path.len) return false;
     @memcpy(address.path[0..path.len], path);
-    const fd = std.c.socket(std.c.AF.UNIX, std.c.SOCK.STREAM | std.c.SOCK.CLOEXEC, 0);
+    const fd = unixSocket(false);
     if (fd < 0) return false;
     defer _ = std.c.close(fd);
     return std.c.connect(fd, @ptrCast(&address), @sizeOf(std.c.sockaddr.un)) == 0;
+}
+
+/// A new `AF_UNIX` stream socket with `FD_CLOEXEC`, and `O_NONBLOCK` when
+/// `nonblocking`; -1 on failure. Linux sets both atomically through the
+/// `socket` flags. Darwin has no such flags (Zig's `SOCK.CLOEXEC` there is a
+/// shim the raw libc call rejects), so `fcntl` sets them right after; only
+/// the main thread starts processes, and it is the one running this.
+pub fn unixSocket(nonblocking: bool) c_int {
+    if (builtin.os.tag == .linux) {
+        const nonblock: c_uint = if (nonblocking) std.c.SOCK.NONBLOCK else 0;
+        return std.c.socket(std.c.AF.UNIX, std.c.SOCK.STREAM | std.c.SOCK.CLOEXEC | nonblock, 0);
+    }
+    const fd = std.c.socket(std.c.AF.UNIX, std.c.SOCK.STREAM, 0);
+    if (fd >= 0) setDescriptorFlags(fd, nonblocking);
+    return fd;
+}
+
+/// `accept` of a connection that gets the flags of [`unixSocket`] (both of
+/// them, `accept4` on Linux); -1 when none is pending.
+pub fn acceptNonblocking(fd: c_int) c_int {
+    if (builtin.os.tag == .linux) return std.c.accept4(fd, null, null, std.c.SOCK.CLOEXEC | std.c.SOCK.NONBLOCK);
+    const client = std.c.accept(fd, null, null);
+    if (client >= 0) setDescriptorFlags(client, true);
+    return client;
+}
+
+fn setDescriptorFlags(fd: c_int, nonblocking: bool) void {
+    _ = std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, std.c.FD_CLOEXEC));
+    if (!nonblocking) return;
+    const flags = std.c.fcntl(fd, std.c.F.GETFL);
+    const nonblock: c_int = @bitCast(@as(u32, @bitCast(std.c.O{ .NONBLOCK = true })));
+    _ = std.c.fcntl(fd, std.c.F.SETFL, flags | nonblock);
 }

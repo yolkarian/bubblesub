@@ -54,9 +54,9 @@ const max_plugin_size: usize = 64 * 1024 * 1024;
 
 /// Options of [`Host.create`].
 pub const Options = struct {
-    /// Directory scanned for `*.so` files instead of
-    /// `<configuration root>/scripts`. Tests point this at a temporary
-    /// directory.
+    /// Directory scanned for plugin files (`*.so`, `*.dylib` on macOS)
+    /// instead of `<configuration root>/scripts`. Tests point this at a
+    /// temporary directory.
     scripts_dir: ?[]const u8 = null,
 };
 
@@ -407,10 +407,10 @@ pub const Host = struct {
     /// The library is loaded from a *private copy* of the file with a unique
     /// name (see [`openPrivate`]). Two reasons:
     ///
-    /// * `reload-cmds` must pick up a rebuilt `.so`, but glibc returns the
-    ///   already mapped handle for a path it has seen (the previous copy is
-    ///   still mapped — see [`openPrivate`]), so a rebuilt plugin would
-    ///   silently keep running the old code;
+    /// * `reload-cmds` must pick up a rebuilt library, but the dynamic loader
+    ///   returns the already mapped handle for a path it has seen (the
+    ///   previous copy is still mapped — see [`openPrivate`]), so a rebuilt
+    ///   plugin would silently keep running the old code;
     /// * the mapping must never be reused by a different plugin, which is what
     ///   makes the stale unwind info of std.debug dangerous.
     ///
@@ -503,8 +503,8 @@ pub const Host = struct {
     /// `dlopen`s a private copy of `path` so every load of a plugin maps fresh
     /// code; see [`loadPlugin`]. The copy is a uniquely named temporary file
     /// next to the plugin (removed again right after `dlopen`, when the mapping
-    /// keeps its own reference), because glibc returns the cached handle for a
-    /// path it has already mapped.
+    /// keeps its own reference), because the dynamic loader returns the cached
+    /// handle for a path it has already mapped.
     ///
     /// The returned library is never closed, not even by [`Host.destroy`]:
     /// std.debug caches the address range of every loaded module together
@@ -524,7 +524,7 @@ pub const Host = struct {
         };
         const copy_path = try self.gpa.print("{s}.bubblesub-load-{d}-{d}", .{
             path,
-            std.os.linux.getpid(),
+            std.c.getpid(),
             counter,
         });
         defer self.gpa.free(copy_path);
@@ -1161,14 +1161,14 @@ fn hostAddMenuItem(ctx: ?*anyopaque, path: [*:0]const u8, cmdline: [*:0]const u8
 // Files and menu paths
 // ---------------------------------------------------------------------------
 
-/// Whether `file_name` looks like a plugin (`<something>.so`).
+/// Whether `file_name` looks like a plugin (`<something>` + `abi.file_suffix`).
 fn isPluginFile(file_name: []const u8) bool {
     if (file_name.len <= abi.file_suffix.len) return false;
     return std.mem.endsWith(u8, file_name, abi.file_suffix);
 }
 
-/// `swap.so` → `swap` (the name used in log messages, like the Python module
-/// name).
+/// `swap.so` (`swap.dylib` on macOS) → `swap` (the name used in log messages,
+/// like the Python module name).
 fn moduleName(file_name: []const u8) []const u8 {
     if (!std.mem.endsWith(u8, file_name, abi.file_suffix)) return file_name;
     return file_name[0 .. file_name.len - abi.file_suffix.len];
@@ -1268,16 +1268,17 @@ fn compareStripped(a: []const u8, b: []const u8) std.math.Order {
 const testing = std.testing;
 
 test "plugin files are recognised by their suffix" {
-    try testing.expect(isPluginFile("swap.so"));
-    try testing.expect(isPluginFile("a-b.so"));
-    try testing.expect(!isPluginFile(".so"));
+    const sfx = abi.file_suffix;
+    try testing.expect(isPluginFile("swap" ++ sfx));
+    try testing.expect(isPluginFile("a-b" ++ sfx));
+    try testing.expect(!isPluginFile(sfx));
     try testing.expect(!isPluginFile("swap.py"));
-    try testing.expect(!isPluginFile("swap.so.bak"));
+    try testing.expect(!isPluginFile("swap" ++ sfx ++ ".bak"));
 }
 
 test "module names drop the shared library suffix" {
-    try testing.expectEqualStrings("swap", moduleName("swap.so"));
-    try testing.expectEqualStrings("my-plugin", moduleName("my-plugin.so"));
+    try testing.expectEqualStrings("swap", moduleName("swap" ++ abi.file_suffix));
+    try testing.expectEqualStrings("my-plugin", moduleName("my-plugin" ++ abi.file_suffix));
     try testing.expectEqualStrings("notes.txt", moduleName("notes.txt"));
 }
 

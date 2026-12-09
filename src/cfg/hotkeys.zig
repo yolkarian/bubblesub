@@ -287,7 +287,7 @@ test "built-in hotkeys parse" {
         try testing.expect(hotkey.shortcut.len > 0);
         try testing.expect(hotkey.cmdline.len > 0);
     }
-    try testing.expect(config.get(.global, "Ctrl+O") != null);
+    try testing.expect(config.get(.global, "Primary+O") != null);
 }
 
 test "hotkey parsing reports the same errors as hotkeys.py" {

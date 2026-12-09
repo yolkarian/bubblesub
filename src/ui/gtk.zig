@@ -50,16 +50,17 @@ pub fn connect(instance: anytype, comptime signal: [:0]const u8, handler: anytyp
     return c.g_signal_connect_data(
         @ptrCast(instance),
         signal,
-        @ptrCast(handlerPtr(handler)),
+        handlerPtr(handler),
         data,
         null,
         0,
     );
 }
 
-/// Function value → function pointer (`&f` for a plain function, the value
-/// itself for anything already pointer shaped).
-fn handlerPtr(handler: anytype) *const anyopaque {
+/// Function value → `GCallback` (`&f` for a plain function, the value itself
+/// for anything already pointer shaped). Casting between function pointer
+/// types keeps their alignment, which is stricter than `anyopaque`'s on arm64.
+fn handlerPtr(handler: anytype) c.GCallback {
     return switch (@typeInfo(@TypeOf(handler))) {
         .@"fn" => @ptrCast(&handler),
         else => @ptrCast(handler),
