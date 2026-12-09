@@ -116,6 +116,10 @@ Rules of thumb, the same ones the Python program followed:
   points GLib, GTK and aspell at the app bundle's data). The macOS CI job
   runs the same `zig build test` and smoke run, then builds and verifies the
   app bundle (`pack/macos/build-app.sh`).
+- Work happens on `dev`; `master` takes what is ready. CI
+  (`.github/workflows/bubblesub.yml`) runs on pushes to `master` only, or by
+  hand from the Actions tab, so run `zig build test` and `zig fmt --check`
+  locally before pushing to `dev`.
 
 ## Plugin development
 

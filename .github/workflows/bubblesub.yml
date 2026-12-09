@@ -1,6 +1,11 @@
 name: bubblesub
 
-on: [push]
+# Only master builds; dev and other branches do not run the workflow. It can
+# also be started by hand from the Actions tab.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
 
 jobs:
   style:
@@ -35,6 +40,11 @@ jobs:
       run: |
         brew install pkgconf gtk4 adwaita-icon-theme mpv ffms2 libass enchant \
             libepoxy librsvg libyaml pcre2 libsndfile ffmpeg
+    - name: Point pkg-config at keg-only libraries
+      # mpv's pkg-config file requires libarchive, which Homebrew keeps out of
+      # the default search path (keg-only: macOS has its own), so pkg-config
+      # fails on mpv without it.
+      run: echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig" >> "$GITHUB_ENV"
     - name: Install Zig
       uses: mlugg/setup-zig@v2
       with:

@@ -78,6 +78,11 @@
       libepoxy librsvg libyaml pcre2 libsndfile ffmpeg
   ```
 
+  If the build stops at `Package 'libarchive', required by 'mpv', not found`
+  (Homebrew keeps libarchive off pkg-config's path, and some of mpv's bottles
+  name it without its path), add it:
+  `export PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig`.
+
   Spell checking goes through enchant: aspell (a dependency of Homebrew's
   enchant) for English, the macOS spell checker (AppleSpell) for other
   languages. The interface uses the programming font JetBrains Maple Mono
