@@ -38,55 +38,54 @@ fn z(allocator: Allocator, text: []const u8) [:0]u8 {
 /// The family of the audio widgets' labels. The original painted them in the
 /// widget's family (`QFont(self.font().family(), …)`); the port uses the
 /// generic "Sans", except on macOS, where that is a thin Helvetica next to
-/// the interface's programming font: there it is the first installed family
-/// of the window font (themes.zig, replaceSystemUiFont). Cairo's font API,
-/// which the metrics come from, takes one family, not Pango's list.
+/// the interface's programming font: there it is the window font's family
+/// list (themes.zig, replaceSystemUiFont), which Pango resolves.
 pub fn labelFamily() []const u8 {
     if (builtin.os.tag != .macos) return "Sans";
-    if (label_family == null) label_family = installedUiFamily() orelse "Sans";
+    if (label_family == null) {
+        label_family = if (themes.uiFont(&label_family_buffer)) |font| font.family else "Sans";
+    }
     return label_family.?;
 }
 
 var label_family: ?[]const u8 = null;
 var label_family_buffer: [256]u8 = undefined;
 
-fn installedUiFamily() ?[]const u8 {
-    const font = themes.uiFont(&label_family_buffer) orelse return null;
-    var families: [*c][*c]c.PangoFontFamily = null;
-    var count: c_int = 0;
-    c.pango_font_map_list_families(c.pango_cairo_font_map_get_default(), &families, &count);
-    defer c.g_free(@ptrCast(families));
-    var entries = std.mem.splitScalar(u8, font.family, ',');
-    while (entries.next()) |entry| {
-        const name = std.mem.trim(u8, entry, " ");
-        for (families[0..@intCast(count)]) |family| {
-            if (std.ascii.eqlIgnoreCase(std.mem.span(c.pango_font_family_get_name(family)), name)) return name;
-        }
-    }
-    return null;
-}
-
-/// `painter.setFont(...)`: selects the family and size on `cr`, where the
-/// metrics below and the Pango layouts of the text read them back.
+/// `painter.setFont(...)`: makes `spec` the font of `cr`, which the metrics
+/// and the Pango layouts below read back. It is a Pango font description
+/// kept as user data of the context (freed with it), not cairo's toy font
+/// API: on macOS, cairo's Quartz backend leaks a CoreText font every time
+/// it builds a scaled font for a toy face, and every draw did.
 pub fn setFont(allocator: Allocator, cr: *c.cairo_t, spec: FontSpec) void {
     const family = z(allocator, spec.family);
     defer allocator.free(family);
-    c.cairo_select_font_face(cr, family.ptr, c.CAIRO_FONT_SLANT_NORMAL, c.CAIRO_FONT_WEIGHT_NORMAL);
-    c.cairo_set_font_size(cr, spec.pixelSize());
+    const description = c.pango_font_description_new() orelse @panic("out of memory selecting a font");
+    c.pango_font_description_set_family(description, family.ptr);
+    c.pango_font_description_set_absolute_size(description, spec.pixelSize() * c.PANGO_SCALE);
+    if (c.cairo_set_user_data(cr, &font_key, description, freeDescription) != c.CAIRO_STATUS_SUCCESS) {
+        c.pango_font_description_free(description);
+        @panic("out of memory selecting a font");
+    }
     c.cairo_set_antialias(cr, c.CAIRO_ANTIALIAS_DEFAULT);
+}
+
+var font_key: c.cairo_user_data_key_t = .{ .unused = 0 };
+
+fn freeDescription(data: ?*anyopaque) callconv(.c) void {
+    c.pango_font_description_free(@ptrCast(data));
+}
+
+/// The font [`setFont`] selected on `cr`.
+fn fontOf(cr: *c.cairo_t) *const c.PangoFontDescription {
+    const data = c.cairo_get_user_data(cr, &font_key) orelse @panic("no font selected on the cairo context");
+    return @ptrCast(data);
 }
 
 /// A Pango layout of `text` in the font [`setFont`] selected on `cr`; the
 /// caller unrefs it.
 fn createLayout(cr: *c.cairo_t, text: []const u8) *c.PangoLayout {
     const layout = c.pango_cairo_create_layout(cr) orelse @panic("out of memory laying out text");
-    const description = c.pango_font_description_new() orelse @panic("out of memory laying out text");
-    defer c.pango_font_description_free(description);
-    c.pango_font_description_set_family(description, c.cairo_toy_font_face_get_family(c.cairo_get_font_face(cr)));
-    var matrix: c.cairo_matrix_t = undefined;
-    c.cairo_get_font_matrix(cr, &matrix);
-    c.pango_font_description_set_absolute_size(description, matrix.yy * c.PANGO_SCALE);
-    c.pango_layout_set_font_description(layout, description);
+    c.pango_layout_set_font_description(layout, fontOf(cr));
     c.pango_layout_set_text(layout, text.ptr, @intCast(text.len));
     return layout;
 }
@@ -100,14 +99,29 @@ pub fn textWidth(cr: *c.cairo_t, text: []const u8) f64 {
     return @as(f64, @floatFromInt(logical.width)) / c.PANGO_SCALE;
 }
 
-pub fn fontExtents(cr: *c.cairo_t) c.cairo_font_extents_t {
-    var extents: c.cairo_font_extents_t = undefined;
-    c.cairo_font_extents(cr, &extents);
-    return extents;
+/// Vertical metrics of the font [`setFont`] selected on `cr`, in device
+/// pixels.
+pub const FontExtents = struct {
+    ascent: f64,
+    descent: f64,
+    /// Distance between the baselines of two lines.
+    height: f64,
+};
+
+pub fn fontExtents(cr: *c.cairo_t) FontExtents {
+    const context = c.pango_cairo_create_context(cr) orelse @panic("out of memory measuring a font");
+    defer c.g_object_unref(context);
+    const metrics = c.pango_context_get_metrics(context, fontOf(cr), null) orelse @panic("out of memory measuring a font");
+    defer c.pango_font_metrics_unref(metrics);
+    const scale: f64 = c.PANGO_SCALE;
+    const ascent = @as(f64, @floatFromInt(c.pango_font_metrics_get_ascent(metrics))) / scale;
+    const descent = @as(f64, @floatFromInt(c.pango_font_metrics_get_descent(metrics))) / scale;
+    const height = @as(f64, @floatFromInt(c.pango_font_metrics_get_height(metrics))) / scale;
+    return .{ .ascent = ascent, .descent = descent, .height = if (height > 0) height else ascent + descent };
 }
 
-/// `QFontMetrics::capHeight`: the height of a capital letter. Cairo exposes
-/// the ascent only, and cap heights of sans fonts sit at roughly 72% of it.
+/// `QFontMetrics::capHeight`: the height of a capital letter. Cap heights
+/// of sans fonts sit at roughly 72% of the ascent.
 pub fn capHeight(cr: *c.cairo_t) f64 {
     return @round(fontExtents(cr).ascent * 0.72);
 }
