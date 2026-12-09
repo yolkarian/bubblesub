@@ -378,54 +378,33 @@ pub const SubsGrid = struct {
     /// writing column by column would keep re-resolving paths for nothing.
     fn storeColumns(self: *SubsGrid) void {
         const gpa = self.app.gpa;
-        var columns: cfg.yaml.Value.Map = .empty;
-        errdefer columns.deinit(gpa);
+        // Freed deeply (the keys and every column's map belong to it) unless
+        // the option tree takes it over.
+        var columns: cfg.yaml.Value = .{ .map = .empty };
+        defer columns.deinit(gpa);
 
         for (self.columns.items) |grid_column| {
-            const id = try_or_continue: {
-                break :try_or_continue gpa.dupe(u8, columnId(grid_column.column)) catch continue;
-            };
-            var entry: cfg.yaml.Value.Map = .empty;
-            const width_key = gpa.dupe(u8, "width") catch {
-                gpa.free(id);
-                continue;
-            };
-            const visible_key = gpa.dupe(u8, "visible") catch {
-                gpa.free(id);
-                gpa.free(width_key);
-                continue;
-            };
-            entry.put(gpa, width_key, .{
+            var entry: cfg.yaml.Value = .{ .map = .empty };
+            putOwned(gpa, &entry.map, "width", .{
                 .integer = c.gtk_column_view_column_get_fixed_width(grid_column.view_column),
             }) catch {
-                gpa.free(width_key);
-                gpa.free(visible_key);
-                gpa.free(id);
-                continue;
-            };
-            entry.put(gpa, visible_key, .{ .boolean = !grid_column.hidden }) catch {
-                gpa.free(visible_key);
-                gpa.free(id);
-                continue;
-            };
-            columns.put(gpa, id, .{ .map = entry }) catch {
-                gpa.free(id);
                 entry.deinit(gpa);
                 continue;
             };
+            putOwned(gpa, &entry.map, "visible", .{ .boolean = !grid_column.hidden }) catch {
+                entry.deinit(gpa);
+                continue;
+            };
+            putOwned(gpa, &columns.map, columnId(grid_column.column), entry) catch entry.deinit(gpa);
         }
 
         // Only touch the tree when the layout actually changed: `put` emits
         // `cfg.opt.changed`, and on a plain quit the stored layout is already
         // what the grid holds, so the repaint/menu rebuild every listener
         // would run is pure teardown churn.
-        if (self.layoutMatches(&columns)) {
-            columns.deinit(gpa);
-            return;
-        }
-        self.app.cfg.opt.put(grid_columns_option, .{ .map = columns }) catch {
-            columns.deinit(gpa);
-        };
+        if (self.layoutMatches(&columns.map)) return;
+        self.app.cfg.opt.put(grid_columns_option, columns) catch return;
+        columns = .null;
     }
 
     /// Whether `columns` equals the stored `gui.grid_columns` tree.
@@ -935,6 +914,14 @@ fn isHighlightable(chunk: []const u8) bool {
         if (std.mem.eql(u8, candidate, chunk)) return true;
     }
     return false;
+}
+
+/// Adds a copy of `key` → `value` to `map`; on failure the map keeps neither
+/// and `value` stays the caller's.
+fn putOwned(gpa: Allocator, map: *cfg.yaml.Value.Map, key: []const u8, value: cfg.yaml.Value) Allocator.Error!void {
+    const owned_key = try gpa.dupe(u8, key);
+    errdefer gpa.free(owned_key);
+    try map.put(gpa, owned_key, value);
 }
 
 fn setSource(cr: *c.cairo_t, color: themes.Color) void {
