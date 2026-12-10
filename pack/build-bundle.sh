@@ -41,8 +41,7 @@ out=${OUT:-$repo/dist}
 # dist/ because bind mounts are resolved by the daemon, so the directory needs
 # the same host/container mapping as the checkout.
 work=$out/.verify
-rm -rf "$work"
-mkdir -p "$work" "$out"
+mkdir -p "$out"
 work_host=$(to_host "$work")
 out_host=$(to_host "$out")
 
@@ -55,6 +54,14 @@ echo "== build image =="
 docker build -t "$build_image" \
     --build-arg "ZIG_IMAGE=${ZIG_IMAGE:-bubblesub-zig-dev:fresh}" \
     -f "$repo/pack/Dockerfile.build" "$repo/pack"
+
+# What the containers write belongs to root, which a plain `rm` of a user
+# without root rights cannot remove: clean up through a container as well.
+remove_in_out() {
+    docker run --rm -v "$out_host":/out "$build_image" rm -rf "$@"
+}
+remove_in_out /out/.verify
+mkdir -p "$work"
 
 echo "== compile $version =="
 docker run --rm \
@@ -132,6 +139,6 @@ if [[ $status -ne 0 ]]; then
 fi
 
 # The tarball is the deliverable; the expanded tree was only for verification.
-rm -rf "$work" "$out/bubblesub-$version-linux-x86_64"
+remove_in_out /out/.verify "/out/bubblesub-$version-linux-x86_64"
 echo
 ls -lh "$out/bubblesub-$version-linux-x86_64.tar.xz"
