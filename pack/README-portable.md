@@ -43,7 +43,9 @@ Not bundled:
   `GDK_BACKEND=x11 ./bubblesub` runs it on XWayland instead, the way out of a
   driver or compositor that cannot do GTK 4 on Wayland. The video preview
   renders through OpenGL. With no driver, software rendering works:
-  `LIBGL_ALWAYS_SOFTWARE=1 ./bubblesub`.
+  `LIBGL_ALWAYS_SOFTWARE=1 ./bubblesub`. On a software renderer (Mesa's
+  llvmpipe, softpipe) the preview scales with bilinear filtering instead of
+  mpv's default filters, which llvmpipe sometimes renders black.
 - **A PulseAudio or PipeWire sound server** for playback. Without one the
   editor still starts and edits; only audio output is silent.
 - **Fonts for non-Latin scripts.** DejaVu is bundled; CJK, Arabic and similar

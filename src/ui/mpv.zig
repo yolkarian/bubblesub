@@ -104,6 +104,17 @@ fn getProcAddress(_: ?*anyopaque, name: [*c]const u8) callconv(.c) ?*anyopaque {
     }
 }
 
+/// Whether a `GL_RENDERER` string names a software rasterizer: the names
+/// mpv's own `is_software_gl` check looks for.
+fn isSoftwareRenderer(renderer: []const u8) bool {
+    const exact = [_][]const u8{ "Software Rasterizer", "Mesa X11", "Apple Software Renderer" };
+    for (exact) |name| {
+        if (std.mem.eql(u8, renderer, name)) return true;
+    }
+    return std.mem.indexOf(u8, renderer, "llvmpipe") != null or
+        std.mem.indexOf(u8, renderer, "softpipe") != null;
+}
+
 /// The player widget (`MpvWidget`).
 pub const MpvWidget = struct {
     app: *App,
@@ -334,6 +345,7 @@ pub const MpvWidget = struct {
             return;
         }
         if (self.render_ctx != null) return;
+        self.adaptToRenderer();
 
         var gl_init = mpv.mpv_opengl_init_params{
             .get_proc_address = getProcAddress,
@@ -355,6 +367,24 @@ pub const MpvWidget = struct {
         self.render_ctx = ctx;
         mpv.mpv_render_context_set_update_callback(ctx, onRenderUpdate, self.relay);
         self.relay.post(.render);
+    }
+
+    /// Picks the scalers for the GL implementation of the context that is
+    /// current. On a software rasterizer (no GPU: virtual machines, Xvfb,
+    /// remote sessions), mpv's default filter-LUT scalers (`lanczos`, and
+    /// `cscale` inheriting it) are too slow, and Mesa's llvmpipe renders them
+    /// black at random — mpv 0.40 alone shows the same with `--no-config`,
+    /// while bilinear (and softpipe) never does. Bilinear is what mpv's own
+    /// `fast` profile uses.
+    fn adaptToRenderer(self: *Self) void {
+        const raw = c.glGetString(c.GL_RENDERER);
+        if (raw == null) return;
+        const renderer = std.mem.span(@as([*:0]const u8, @ptrCast(raw)));
+        if (!isSoftwareRenderer(renderer)) return;
+        self.app.api.log.info("playback: software OpenGL ({s}), using bilinear scaling", .{renderer});
+        for ([_][*:0]const u8{ "scale", "cscale", "dscale" }) |name| {
+            _ = mpv.mpv_set_property_string(self.handle, name, "bilinear");
+        }
     }
 
     fn onUnrealize(area: *c.GtkGLArea, data: ?*anyopaque) callconv(.c) void {
@@ -1008,6 +1038,18 @@ test "track list parsing keeps the fields the player needs" {
     try testing.expectEqualStrings("/media/a.mkv", tracks[0].@"external-filename".?);
     try testing.expect(tracks[0].selected);
     try testing.expectEqual(@as(?[]const u8, null), tracks[2].@"external-filename");
+}
+
+test "software rasterizers are told apart from GPU renderers" {
+    try testing.expect(isSoftwareRenderer("llvmpipe (LLVM 19.1.7, 256 bits)"));
+    try testing.expect(isSoftwareRenderer("softpipe"));
+    try testing.expect(isSoftwareRenderer("Apple Software Renderer"));
+    try testing.expect(isSoftwareRenderer("Mesa X11"));
+    try testing.expect(!isSoftwareRenderer("Apple M2"));
+    try testing.expect(!isSoftwareRenderer("Mesa Intel(R) Graphics (LNL)"));
+    try testing.expect(!isSoftwareRenderer("NVIDIA GeForce RTX 3060/PCIe/SSE2"));
+    // A GPU whose name merely starts like a software one.
+    try testing.expect(!isSoftwareRenderer("Mesa X11 accelerated"));
 }
 
 test "track matching follows Path.samefile" {

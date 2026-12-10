@@ -264,40 +264,28 @@ context_menu_checks() {
 # to show the frame. A GL area that renders nothing stays black, so this is
 # what notices a broken GL platform, which no log line does.
 #
-# The hosts only have software GL, and Mesa's llvmpipe renders the video black
-# on about every other start -- X11 and Wayland, GLX and EGL alike. The
-# framebuffer is already black when mpv returns from drawing into it, and it
-# stays black for the whole run; nothing in the editor or in the display
-# protocol is involved. Mesa's reference rasterizer, softpipe, mostly avoids
-# it, so this check runs on that -- same GL platform, same bundled libraries --
-# and starts the editor up to three times: one frame is enough, and a platform
-# that never renders fails all three.
+# The hosts only have software GL (Mesa's llvmpipe), which renders mpv's
+# default filter-LUT scalers black at random; the editor therefore scales
+# with bilinear filtering on a software renderer (src/ui/mpv.zig). One start
+# on llvmpipe, what a host without a GPU driver gets, has to show the frame.
 video_checks() {
     name=$1
-    saved_env=${EDITOR_ENV:-}
-    EDITOR_ENV="$saved_env GALLIUM_DRIVER=softpipe"
-    attempt=1
-    while :; do
-        editor_start "$name" dark "" /data/demo-video.ass
-        luma=0
-        if kill -0 $pid 2> /dev/null; then
-            click_at 700 544 1
-            tries=0
-            while [ $tries -lt 6 ]; do
-                screenshot "/data/$name.png"
-                luma=$(video_luma "/data/$name.png")
-                gt "$luma" 0.15 && break
-                sleep 1
-                tries=$((tries + 1))
-            done
-        fi
-        editor_stop
-        gt "$luma" 0.15 && break
-        [ $attempt -ge 3 ] && break
-        attempt=$((attempt + 1))
-    done
-    EDITOR_ENV=$saved_env
-    check "$name: the video preview shows the frame (start $attempt of 3, mean brightness $luma)" "gt $luma 0.15"
+    editor_start "$name" dark "" /data/demo-video.ass
+    luma=0
+    if kill -0 $pid 2> /dev/null; then
+        click_at 700 544 1
+        tries=0
+        while [ $tries -lt 6 ]; do
+            screenshot "/data/$name.png"
+            luma=$(video_luma "/data/$name.png")
+            gt "$luma" 0.15 && break
+            sleep 1
+            tries=$((tries + 1))
+        done
+    fi
+    editor_stop
+    check "$name: the video preview shows the frame (mean brightness $luma)" "gt $luma 0.15"
+    check "$name: the preview scales for software GL" "grep -q 'software OpenGL (llvmpipe' /tmp/$name.log"
     check "$name: no mpv/FFmpeg load errors" \
         "! grep -qiE 'cannot open shared object|undefined symbol|mpv_create failed|cannot create the' /tmp/$name.log"
     check "$name: clean shutdown (exit $exit_status)" "[ \"$exit_status\" = 0 ]"
