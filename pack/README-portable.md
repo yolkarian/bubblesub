@@ -64,6 +64,8 @@ share/fonts/             DejaVu
 share/gdk-pixbuf/        loader cache template (@ROOT@ paths)
 share/hunspell/          en_US dictionary
 share/bubblesub/skill/   bubblesub-cli guide (SKILL.md)
+LICENSE.md               bubblesub's license
+THIRD-PARTY-NOTICES.md   licenses of the code compiled into bin/bubblesub
 ```
 
 ## Notes for packagers

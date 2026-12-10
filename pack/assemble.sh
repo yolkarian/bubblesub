@@ -200,6 +200,7 @@ cp /usr/share/hunspell/en_US.aff /usr/share/hunspell/en_US.dic "$OUT/share/hunsp
 # ------------------------------------------------------------------ wrapper
 install -m755 /bubblesub/pack/run-bubblesub.sh "$OUT/bubblesub"
 install -m644 /bubblesub/pack/README-portable.md "$OUT/README.md"
+install -m644 /bubblesub/LICENSE.md /bubblesub/THIRD-PARTY-NOTICES.md "$OUT/"
 
 # bubblesub-cli is static (no libc, no bundled libraries) and finds the
 # launcher next to it; the agent skill goes with it.

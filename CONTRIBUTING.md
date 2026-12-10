@@ -90,9 +90,11 @@ Rules of thumb, the same ones the Python program followed:
   `int()`/`float()`, the ASS parsers).
 - Zig packages are pinned in `build.zig.zon` and registered in `build.zig`
   (`zig_packages`): `zigimg` (PNG), `z2d` (compositing), `num` (FFT),
-  `zig-msgpack` (neovim RPC) and `zig-clap` (command line). `zig build`
-  downloads them on first use; `zig build --fetch` does it ahead of an
-  offline build.
+  `zig-msgpack` (neovim RPC) and `zig-clap` (command line), plus Lua 5.5
+  compiled from its release tarball. `zig build` downloads them on first use;
+  `zig build --fetch` does it ahead of an offline build. Everything compiled
+  into the executable has its license text in `THIRD-PARTY-NOTICES.md`,
+  which both bundles ship: update it with the pins.
 - C libraries remain where no Zig package does the job on Zig 0.17: libyaml
   (PyYAML), PCRE2 (`re`), GLib (Unicode), libsndfile, libswscale (Lanczos
   resize), and GTK, mpv, ffms2, libass and enchant. `build.zig` translates

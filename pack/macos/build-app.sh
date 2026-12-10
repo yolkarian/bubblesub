@@ -202,7 +202,7 @@ mv "$res/fonts/LICENSE.txt" "$res/fonts/JetBrainsMapleMono-LICENSE.txt"
 
 mkdir -p "$res/share/bubblesub/skill/bubblesub-cli"
 install -m644 "$repo/docs/skill/bubblesub-cli/SKILL.md" "$res/share/bubblesub/skill/bubblesub-cli/"
-install -m644 "$repo/LICENSE.md" "$res/"
+install -m644 "$repo/LICENSE.md" "$repo/THIRD-PARTY-NOTICES.md" "$res/"
 
 # The Dock and Finder icon: the macOS app icon (the editor's icon on a plate
 # of the macOS icon grid, which macOS 26 shows as it is rather than shrunk

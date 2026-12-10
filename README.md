@@ -404,6 +404,14 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the module layout and conventions.
     I don't say no, maybe in the future, if the project gets more popular.
     For now, `git master` is the way to go.
 
+## License
+
+bubblesub is licensed under the terms of [LICENSE.md](LICENSE.md). The
+third-party code compiled into the executable (Lua, z2d, zigimg, num.zig,
+zig-msgpack, zig-clap) is listed with its license in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); both files ship with the
+macOS app and the portable Linux build.
+
 ## Contact
 
 **Issue tracker**: [GitHub issues](https://github.com/bubblesub/bubblesub)
