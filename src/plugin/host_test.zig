@@ -1,13 +1,10 @@
 //! Integration tests of the plugin host: they load the real example plugin
-//! (`examples/plugin`, Zig) and the C test plugins (`testdata/*.c`) from a
-//! temporary scripts directory and drive them through a real `Api`.
-//!
-//! The `test-plugin` build step compiles the libraries and passes their paths
-//! in through the `plugin_test_options` build option, so these tests exercise
-//! the actual ABI rather than a mock.
+//! (`examples/plugin/sub_swap.lua`, whose path the `test-plugin` build step
+//! passes in through the `plugin_test_options` build option) and small test
+//! scripts from a temporary scripts directory, and drive them through a real
+//! `Api`.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -17,9 +14,6 @@ const cfg = @import("cfg");
 const fmt = @import("fmt");
 const util = @import("util");
 
-const abi = @import("abi.zig");
-/// Plugin file suffix of the target (`.so`, `.dylib` on macOS).
-const sfx = abi.file_suffix;
 const host_mod = @import("host.zig");
 const Host = host_mod.Host;
 
@@ -27,14 +21,8 @@ const options = @import("plugin_test_options");
 
 const ass = fmt.ass;
 
-/// Path of the compiled example plugin (`libsub_swap.so`/`.dylib`).
+/// Path of the example plugin.
 const example_plugin_path: []const u8 = options.example_plugin;
-/// Path of the main C test plugin.
-const c_plugin_path: []const u8 = options.c_plugin;
-const bad_version_path: []const u8 = options.bad_version;
-const bad_init_path: []const u8 = options.bad_init;
-const bad_command_path: []const u8 = options.bad_command;
-const no_init_path: []const u8 = options.no_init;
 
 /// Collects the `logged` entries so a test can assert on them.
 const LogSink = struct {
@@ -80,7 +68,8 @@ const LogSink = struct {
 };
 
 /// A real `Api` on a `QueueDispatcher` plus a plugin host pointed at a
-/// temporary scripts directory.
+/// temporary scripts directory, with a short timeout and a small memory
+/// budget so the limits are cheap to hit.
 const Fixture = struct {
     tmp: std.testing.TmpDir,
     dir: []u8 = &.{},
@@ -89,6 +78,8 @@ const Fixture = struct {
     api: api.Api,
     sink: LogSink = .{},
     host: ?*Host = null,
+
+    const timeout_ms = 200;
 
     fn init(self: *Fixture) !void {
         self.sink = .{};
@@ -118,6 +109,8 @@ const Fixture = struct {
         try self.api.log.logged.connect(testing.allocator, &self.sink, LogSink.onEntry);
         self.host = try Host.create(testing.allocator, testing.io, &self.api, .{
             .scripts_dir = self.dir,
+            .timeout_ms = timeout_ms,
+            .memory_limit = 32 * 1024 * 1024,
         });
     }
 
@@ -132,22 +125,25 @@ const Fixture = struct {
         self.tmp.cleanup();
     }
 
-    /// Copies a compiled plugin into the scripts directory as `name`.
-    fn install(self: *Fixture, source_path: []const u8, name: []const u8) !void {
-        const data = try Io.Dir.cwd().readFileAlloc(testing.io, source_path, testing.allocator, .limited(64 << 20));
-        defer testing.allocator.free(data);
-        try self.tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = data });
+    /// Writes a script into the scripts directory.
+    fn write(self: *Fixture, name: []const u8, source: []const u8) !void {
+        try self.tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = source });
     }
 
     fn installExample(self: *Fixture) !void {
-        try self.install(example_plugin_path, "sub_swap" ++ sfx);
+        const data = try Io.Dir.cwd().readFileAlloc(testing.io, example_plugin_path, testing.allocator, .limited(1 << 20));
+        defer testing.allocator.free(data);
+        try self.write("sub_swap.lua", data);
     }
 
-    fn installCPlugin(self: *Fixture) !void {
-        try self.install(c_plugin_path, "c_test_plugin" ++ sfx);
+    /// Writes `source` as `test.lua` and loads it alone.
+    fn load(self: *Fixture, source: []const u8) !void {
+        try self.write("test.lua", source);
+        self.host.?.reload();
+        self.sink.clear();
     }
 
-    /// Replaces the subtitles with `count` plain events holding `text`.
+    /// Replaces the subtitles with plain events holding `texts`.
     fn fill(self: *Fixture, texts: []const []const u8) !void {
         const events = self.api.subs.events();
         events.clear();
@@ -167,6 +163,26 @@ const Fixture = struct {
     fn logText(self: *Fixture) ![]u8 {
         return self.sink.joined(testing.allocator);
     }
+
+    /// Runs `cmdline`, expects it to end with `expected`, and checks that the
+    /// log contains `needle`.
+    fn expectRun(self: *Fixture, cmdline: []const u8, expected: bool, needle: []const u8) !void {
+        self.sink.clear();
+        try testing.expectEqual(expected, try self.api.cmd.runCmdlineSync(cmdline));
+        const text = try self.logText();
+        defer testing.allocator.free(text);
+        try expectContains(text, needle);
+    }
+
+    /// The JSON result of running the single command `argv`.
+    fn result(self: *Fixture, arena: Allocator, argv: []const []const u8) !std.json.Value {
+        var failure: api.ParseFailure = .{};
+        var invocation = try self.api.cmd.parseArgv(arena, argv, &failure);
+        defer self.api.cmd.freeInvocation(&invocation);
+        const outcome = self.api.cmd.runInvocationOutcome(&invocation, .{ .arena = arena, .origin = .cli });
+        try testing.expectEqual(api.Status.ok, outcome.status);
+        return std.json.parseFromSliceLeaky(std.json.Value, arena, outcome.result orelse "{}", .{});
+    }
 };
 
 fn expectContains(haystack: []const u8, needle: []const u8) !void {
@@ -185,10 +201,14 @@ test "a missing scripts directory means no plugins" {
     try f.init();
     defer f.deinit();
 
+    f.host.?.destroy();
+    const missing = try std.fs.path.join(testing.allocator, &.{ f.dir, "missing" });
+    defer testing.allocator.free(missing);
+    f.host = try Host.create(testing.allocator, testing.io, &f.api, .{ .scripts_dir = missing });
     f.host.?.reload();
     try testing.expectEqual(@as(usize, 0), f.host.?.pluginCount());
     try testing.expectEqual(@as(usize, 0), f.host.?.menuItems().len);
-    try testing.expect(f.api.cmd.get("sub-swap-text-note") == null);
+    try testing.expectEqual(@as(usize, 0), f.sink.count(.err));
 }
 
 test "the example plugin registers its commands as user commands" {
@@ -208,12 +228,14 @@ test "the example plugin registers its commands as user commands" {
     try testing.expectEqual(@as(usize, 1), command.args.len);
     try testing.expectEqualStrings("target", command.args[0].dest);
     try testing.expectEqualStrings("selected", command.args[0].default.?);
+    try testing.expectEqual(api.ValueType.selection, command.args[0].value_type);
+    try testing.expectEqual(api.Category.plugin, command.category);
 
     // Aliases and the second command resolve too.
     try testing.expect(f.api.cmd.get("swap-text-note") != null);
-    try testing.expect(f.api.cmd.get("plugin-line-count") != null);
+    try testing.expectEqual(api.Kind.query, f.api.cmd.get("plugin-line-count").?.kind);
 
-    // Registered as a user command, not a core one.
+    // Registered as user commands, not core ones.
     const user = try f.api.cmd.allOfOrigin(testing.allocator, .user);
     defer testing.allocator.free(user);
     try testing.expectEqual(@as(usize, 2), user.len);
@@ -224,36 +246,23 @@ test "the example plugin registers its commands as user commands" {
     try expectContains(help, "-t, --target");
 }
 
-test "the C plugin registers its commands" {
+test "scripts load in sorted file name order, each in its own state" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
 
-    try f.installCPlugin();
-    f.host.?.reload();
-
-    try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
-    try testing.expect(f.api.cmd.get("c-test-upper") != null);
-    try testing.expect(f.api.cmd.get("c-test-report") != null);
-    try testing.expect(f.api.cmd.get("c-test-stress") != null);
-}
-
-test "plugins load in sorted file name order" {
-    var f: Fixture = undefined;
-    try f.init();
-    defer f.deinit();
-
-    // `zzz` sorts after `aaa`; the log records the scan order.
-    try f.install(example_plugin_path, "zzz" ++ sfx);
-    try f.install(c_plugin_path, "aaa" ++ sfx);
+    // Both scripts use the same global: separate states do not share it.
+    try f.write("zzz.lua", "shared = (shared or 0) + 1; print('zzz', shared)");
+    try f.write("aaa.lua", "shared = (shared or 0) + 1; print('aaa', shared)");
+    f.sink.clear();
     f.host.?.reload();
 
     try testing.expectEqual(@as(usize, 2), f.host.?.pluginCount());
-    // Both plugins are present: the example's two commands and the C plugin's
-    // three.
-    const user = try f.api.cmd.allOfOrigin(testing.allocator, .user);
-    defer testing.allocator.free(user);
-    try testing.expectEqual(@as(usize, 5), user.len);
+    const text = try f.logText();
+    defer testing.allocator.free(text);
+    const first = std.mem.find(u8, text, "aaa\t1") orelse return error.TestExpectedLog;
+    const second = std.mem.find(u8, text, "zzz\t1") orelse return error.TestExpectedLog;
+    try testing.expect(first < second);
 }
 
 test "non-plugin files are ignored" {
@@ -261,9 +270,10 @@ test "non-plugin files are ignored" {
     try f.init();
     defer f.deinit();
 
-    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "notes.txt", .data = "hello" });
-    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "old.py", .data = "COMMANDS = []" });
-    try f.tmp.dir.createDirPath(testing.io, "subdir" ++ sfx);
+    try f.write("notes.txt", "hello");
+    try f.write("old.py", "COMMANDS = []");
+    try f.write("old.so", "not a plugin");
+    try f.tmp.dir.createDirPath(testing.io, "subdir.lua");
     f.sink.clear();
     f.host.?.reload();
 
@@ -313,12 +323,8 @@ test "the example command swaps text and notes in one undo step" {
     try f.api.undo.redo();
     try testing.expectEqualSlices(usize, &.{ 0, 2 }, f.api.subs.selectedIndexes());
 
-    // The plugin's log lines went through the host logger.
-    f.sink.clear();
-    _ = try f.api.cmd.runCmdlineSync("sub-swap-text-note --target=all");
-    const text = try f.logText();
-    defer testing.allocator.free(text);
-    try expectContains(text, "swapped text and notes in 3 subtitle(s)");
+    // The script's log lines went through the host logger.
+    try f.expectRun("sub-swap-text-note --target=all", true, "swapped text and notes in 3 subtitle(s)");
 }
 
 test "the example command honours -t and reports identical text and note" {
@@ -332,30 +338,24 @@ test "the example command honours -t and reports identical text and note" {
     try f.api.subs.events().get(1).setNote("beta");
     try f.installExample();
     f.host.?.reload();
-    f.sink.clear();
 
     // Both lines: only the first one actually changes.
-    try testing.expect(try f.api.cmd.runCmdlineSync("sub-swap-text-note --target=1,2"));
+    try f.expectRun("sub-swap-text-note --target=1,2", true, "swapped text and notes in 1 subtitle(s)");
     try testing.expectEqualStrings("note", f.api.subs.events().get(0).text);
     try testing.expectEqualStrings("alpha", f.api.subs.events().get(0).note);
     try testing.expectEqualStrings("beta", f.api.subs.events().get(1).text);
     try testing.expectEqualStrings("beta", f.api.subs.events().get(1).note);
     try testing.expectEqualSlices(usize, &.{0}, f.api.subs.selectedIndexes());
 
-    const swapped = try f.logText();
-    defer testing.allocator.free(swapped);
-    try expectContains(swapped, "swapped text and notes in 1 subtitle(s)");
-
-    // The second line alone has nothing to swap: the command fails with a
-    // message.
-    f.sink.clear();
-    try testing.expect(!try f.api.cmd.runCmdlineSync("sub-swap-text-note --target=2"));
-    const failed = try f.logText();
-    defer testing.allocator.free(failed);
-    try expectContains(failed, "the text and the note are identical in every line");
+    // The second line alone has nothing to swap: the command fails with the
+    // script's message and no traceback.
+    try f.expectRun("sub-swap-text-note --target=2", false, "the text and the note are identical in every line");
+    const text = try f.logText();
+    defer testing.allocator.free(text);
+    try testing.expect(std.mem.find(u8, text, "stack traceback") == null);
 }
 
-test "an invalid target is a command error" {
+test "an invalid target is a user error" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
@@ -363,12 +363,9 @@ test "an invalid target is a command error" {
     try f.fill(&.{"alpha"});
     try f.installExample();
     f.host.?.reload();
-    f.sink.clear();
 
-    try testing.expect(!try f.api.cmd.runCmdlineSync("sub-swap-text-note --target=bogus"));
-    const text = try f.logText();
-    defer testing.allocator.free(text);
-    try expectContains(text, "invalid subtitle selection");
+    try f.expectRun("sub-swap-text-note --target=bogus", false, "bogus");
+    try testing.expectEqualStrings("alpha", f.api.subs.events().get(0).text);
 }
 
 test "unknown arguments are rejected by the generated parser" {
@@ -380,143 +377,444 @@ test "unknown arguments are rejected by the generated parser" {
     f.host.?.reload();
 
     try testing.expectError(error.BadInvocation, f.api.cmd.parseCmdline("sub-swap-text-note --bogus"));
-    const message = f.api.cmd.lastMessage();
-    try expectContains(message, "sub-swap-text-note: error: unrecognized arguments: --bogus");
+    try expectContains(f.api.cmd.lastMessage(), "sub-swap-text-note: error: unrecognized arguments: --bogus");
 }
 
-test "the C plugin's command runs through the ABI" {
+test "a returned table becomes the structured result" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
 
     try f.fill(&.{ "alpha", "beta" });
-    try f.installCPlugin();
+    try f.installExample();
     f.host.?.reload();
-    f.sink.clear();
-
-    try testing.expect(try f.api.cmd.runCmdlineSync("c-test-upper --target=all"));
-    try testing.expectEqualStrings("ALPHA", f.api.subs.events().get(0).text);
-    try testing.expectEqualStrings("BETA", f.api.subs.events().get(1).text);
-    try testing.expectEqualSlices(usize, &.{ 0, 1 }, f.api.subs.selectedIndexes());
-}
-
-test "the C plugin exercises the whole host API without corrupting state" {
-    var f: Fixture = undefined;
-    try f.init();
-    defer f.deinit();
-
-    try f.fill(&.{"alpha"});
-    try f.installCPlugin();
-    f.host.?.reload();
-    f.sink.clear();
-
-    try testing.expect(try f.api.cmd.runCmdlineSync("c-test-report"));
-    const text = try f.logText();
-    defer testing.allocator.free(text);
-
-    // The report covers the accessors.
-    try expectContains(text, "events=1 selected=0 copied=0");
-    try expectContains(text, "style=Default");
-    try expectContains(text, "text=alpha");
-    try expectContains(text, "500ms = 500");
-    try expectContains(text, "1000++1s = 2000");
-    try expectContains(text, "debug line");
-    try expectContains(text, "warning line");
-    try expectContains(text, "echo line");
-    try expectContains(text, "second line");
-    // The host refused the invalid PTS and the out of range event accesses
-    // (the plugin reports those it wrongly succeeds on) and rejected the
-    // unknown command with its own message; `noop` ran fine.
-    try testing.expect(std.mem.find(u8, text, "invalid PTS accepted") == null);
-    try testing.expect(std.mem.find(u8, text, "out of range") == null);
-    try expectContains(text, "no command named \"this-command-does-not-exist\"");
-    // A wild log level is reported as an error, not trusted.
-    try expectContains(text, "a plugin logged a message with an unknown level 99");
-}
-
-test "a plugin command returns a structured result (ABI 2)" {
-    var f: Fixture = undefined;
-    try f.init();
-    defer f.deinit();
-
-    try f.fill(&.{ "alpha", "beta" });
-    try f.installCPlugin();
-    f.host.?.reload();
-    f.sink.clear();
 
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+
+    const counted = try f.result(arena, &.{"plugin-line-count"});
+    try testing.expectEqual(@as(i64, 2), counted.object.get("events").?.integer);
+    try testing.expectEqual(@as(i64, 0), counted.object.get("selected").?.integer);
+
+    const swapped = try f.result(arena, &.{ "sub-swap-text-note", "-t", "all" });
+    const lines = swapped.object.get("swapped").?.array.items;
+    try testing.expectEqual(@as(usize, 2), lines.len);
+    try testing.expectEqual(@as(i64, 1), lines[0].integer);
+    try testing.expectEqual(@as(i64, 2), lines[1].integer);
+}
+
+test "results: nesting, key order and values JSON cannot hold" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.load(
+        \\bubblesub.command { names = "nested", run = function()
+        \\  return { b = { 1, 2.5, "x", true }, a = { inner = { } }, c = "é" }
+        \\end }
+        \\bubblesub.command { names = "bad-value", run = function() return { f = print } end }
+        \\bubblesub.command { names = "bad-array", run = function() return { 1, 2 } end }
+        \\bubblesub.command { names = "bad-scalar", run = function() return 42 end }
+        \\bubblesub.command { names = "cycle", run = function()
+        \\  local t = { }; t.self = t; return { t = t }
+        \\end }
+    );
+
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
     var failure: api.ParseFailure = .{};
-    var invocation = try f.api.cmd.parseArgv(arena, &.{"c-test-report"}, &failure);
+    var invocation = try f.api.cmd.parseArgv(arena, &.{"nested"}, &failure);
     defer f.api.cmd.freeInvocation(&invocation);
     const outcome = f.api.cmd.runInvocationOutcome(&invocation, .{ .arena = arena, .origin = .cli });
     try testing.expectEqual(api.Status.ok, outcome.status);
-    const result = try std.json.parseFromSliceLeaky(std.json.Value, arena, outcome.result.?, .{});
-    try testing.expectEqual(@as(i64, 2), result.object.get("events").?.integer);
-    try testing.expectEqual(@as(i64, 0), result.object.get("selected").?.integer);
-    // The array was refused, and nothing else went wrong.
-    const text = try f.logText();
-    defer testing.allocator.free(text);
-    try testing.expect(std.mem.find(u8, text, "set_result") == null);
+    // Sorted keys; an empty table is an empty array.
+    try testing.expectEqualStrings(
+        \\{"a":{"inner":[]},"b":[1,2.5,"x",true],"c":"é"}
+    , outcome.result.?);
+
+    try f.expectRun("bad-value", false, "the result can only hold");
+    try f.expectRun("bad-array", false, "not an array");
+    try f.expectRun("bad-scalar", false, "run must return nil or a table");
+    try f.expectRun("cycle", false, "nests too deeply");
 }
 
-test "the C plugin's error paths are classified like the Python ones" {
+test "failures are classified like the built-in commands' ones" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
 
     try f.fill(&.{"alpha"});
-    try f.installCPlugin();
-    f.host.?.reload();
+    try f.load(
+        \\local function cmd(name, run, extra)
+        \\  local spec = extra or { }
+        \\  spec.names = name; spec.run = run
+        \\  bubblesub.command(spec)
+        \\end
+        \\cmd("t-fail", function(ctx) ctx:fail("asked to fail") end)
+        \\cmd("t-unavailable", function(ctx) ctx:unavailable("asked to be unavailable") end)
+        \\cmd("t-cancel", function(ctx) ctx:cancel() end)
+        \\cmd("t-error", function(ctx) local t = nil; return t.field end)
+        \\cmd("t-raise", function(ctx) error({ }) end)
+        \\cmd("t-silent", function(ctx) bubblesub.events.remove(1) end, { silent = true })
+        \\cmd("t-caught", function(ctx)
+        \\  local ok, err = pcall(ctx.fail, ctx, "inner")
+        \\  bubblesub.log("caught: " .. tostring(err))
+        \\end)
+    );
 
+    try f.expectRun("t-fail", false, "problem running t-fail:");
+    try f.expectRun("t-fail", false, "asked to fail");
+    try f.expectRun("t-unavailable", false, "asked to be unavailable");
+    try f.expectRun("t-cancel", false, "canceled");
+
+    // A Lua error carries the position and a traceback.
+    try f.expectRun("t-error", false, "test.lua:9: attempt to index a nil value");
+    try f.expectRun("t-error", false, "stack traceback");
+    try f.expectRun("t-raise", false, "(error object is a table value)");
+
+    // A failure caught by the script's own `pcall` is just a value.
+    try f.expectRun("t-caught", true, "caught: inner");
+
+    // A silent command does not echo its invocation.
     f.sink.clear();
-    try testing.expect(!try f.api.cmd.runCmdlineSync("c-test-report --fail"));
+    try testing.expect(try f.api.cmd.runCmdlineSync("t-silent"));
     const text = try f.logText();
     defer testing.allocator.free(text);
-    try expectContains(text, "problem running c-test-report --fail:");
-    try expectContains(text, "c-test-report: asked to fail");
-
-    f.sink.clear();
-    try testing.expect(!try f.api.cmd.runCmdlineSync("c-test-report --cancel"));
-    const cancelled = try f.logText();
-    defer testing.allocator.free(cancelled);
-    try expectContains(cancelled, "canceled");
-
-    f.sink.clear();
-    try testing.expect(!try f.api.cmd.runCmdlineSync("c-test-report --unavailable"));
-    const unavailable = try f.logText();
-    defer testing.allocator.free(unavailable);
-    try expectContains(unavailable, "c-test-report: asked to be unavailable");
-
-    // A silent command does not echo its invocation, neither on success nor on
-    // failure.
-    f.sink.clear();
-    _ = try f.api.cmd.runCmdlineSync("c-test-stress 2");
-    const stress = try f.logText();
-    defer testing.allocator.free(stress);
-    try testing.expect(std.mem.find(u8, stress, "c-test-stress 2") == null);
-    try testing.expectEqual(@as(usize, 1), f.api.subs.events().len());
+    try testing.expect(std.mem.find(u8, text, "t-silent") == null);
+    try testing.expectEqual(@as(usize, 0), f.api.subs.events().len());
 }
 
-test "the C plugin inserts, mutates and removes events" {
+test "scripts insert, change and remove subtitles" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
 
     try f.fill(&.{"alpha"});
-    try f.installCPlugin();
-    f.host.?.reload();
-    f.sink.clear();
+    try f.load(
+        \\bubblesub.command { names = "t-edit", run = function(ctx)
+        \\  local E = bubblesub.events
+        \\  E.insert(E.count() + 1, { text = "appended", start = 100, ["end"] = 200, layer = 3 })
+        \\  E.insert(1, { text = "first", comment = true, actor = "me" })
+        \\  E.set(2, { text = "ALPHA", margin_left = 7, effect = "fx", style = "Other" })
+        \\  local alpha = E.get(2)
+        \\  assert(alpha.text == "ALPHA" and alpha.note == "note" and alpha.margin_left == 7)
+        \\  assert(alpha.start == 0 and alpha["end"] == 500 and alpha.style == "Other")
+        \\  bubblesub.selection.set({ 3, 1 })
+        \\end }
+        \\bubblesub.command { names = "t-clear", run = function(ctx)
+        \\  bubblesub.events.remove(1, bubblesub.events.count())
+        \\end }
+        \\bubblesub.command { names = "t-bad", args = { { "case" } }, run = function(ctx)
+        \\  local E = bubblesub.events
+        \\  if ctx.args.case == "field" then E.set(1, { txt = "x" }) end
+        \\  if ctx.args.case == "type" then E.set(1, { text = "x", start = "soon" }) end
+        \\  if ctx.args.case == "index" then E.get(E.count() + 1) end
+        \\  if ctx.args.case == "remove" then E.remove(1, 99) end
+        \\  if ctx.args.case == "selection" then bubblesub.selection.set({ 0 }) end
+        \\end }
+    );
 
-    try testing.expect(try f.api.cmd.runCmdlineSync("c-test-stress 4"));
-    // Everything was removed again.
-    try testing.expectEqual(@as(usize, 1), f.api.subs.events().len());
+    try testing.expect(try f.api.cmd.runCmdlineSync("t-edit"));
+    const events = f.api.subs.events();
+    try testing.expectEqual(@as(usize, 3), events.len());
+    try testing.expectEqualStrings("first", events.get(0).text);
+    try testing.expect(events.get(0).is_comment);
+    try testing.expectEqualStrings("me", events.get(0).actor);
+    // The default style of the file.
+    try testing.expectEqualStrings(f.api.subs.defaultStyleName(), events.get(0).style_name);
+    try testing.expectEqualStrings("ALPHA", events.get(1).text);
+    try testing.expectEqualStrings("fx", events.get(1).effect);
+    try testing.expectEqual(@as(i32, 7), events.get(1).margin_left);
+    try testing.expectEqualStrings("appended", events.get(2).text);
+    try testing.expectEqual(@as(i64, 200), events.get(2).end);
+    try testing.expectEqual(@as(i32, 3), events.get(2).layer);
+    try testing.expectEqualSlices(usize, &.{ 0, 2 }, f.api.subs.selectedIndexes());
+
+    // Invalid calls fail without changing anything.
+    try f.expectRun("t-bad field", false, "unknown event field \"txt\"");
+    try f.expectRun("t-bad type", false, "event field \"start\" must be an integer");
+    try f.expectRun("t-bad index", false, "no subtitle #4 (there are 3)");
+    try f.expectRun("t-bad remove", false, "cannot remove 99 subtitles from #1");
+    try f.expectRun("t-bad selection", false, "item 1 is not a subtitle index");
+    try testing.expectEqualStrings("first", f.api.subs.events().get(0).text);
+    try testing.expectEqual(@as(usize, 3), f.api.subs.events().len());
+
+    try testing.expect(try f.api.cmd.runCmdlineSync("t-clear"));
+    try testing.expectEqual(@as(usize, 0), f.api.subs.events().len());
+}
+
+test "arguments reach ctx.args with their types" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.load(
+        \\bubblesub.command {
+        \\  names = "t-args",
+        \\  args = {
+        \\    { "count", "-n", type = "int", default = 3 },
+        \\    { "ratio", "--ratio", type = "float" },
+        \\    { "loud", "--loud", action = "store_true" },
+        \\    { "mode", "--mode", choices = { "a", "b" }, default = "a" },
+        \\    { "name", optional = true },
+        \\  },
+        \\  run = function(ctx)
+        \\    local a = ctx.args
+        \\    bubblesub.log(("%s %s %s %s %s %s"):format(ctx.name, math.type(a.count), a.count,
+        \\      tostring(a.ratio), tostring(a.loud), a.mode))
+        \\    bubblesub.log("name=" .. tostring(a.name))
+        \\  end,
+        \\}
+    );
+
+    try f.expectRun("t-args", true, "t-args integer 3 nil false a");
+    try f.expectRun("t-args", true, "name=nil");
+    try f.expectRun("t-args -n 7 --ratio=0.5 --loud --mode=b someone", true, "t-args integer 7 0.5 true b");
+    try f.expectRun("t-args someone", true, "name=someone");
+    try testing.expectError(error.BadInvocation, f.api.cmd.parseCmdline("t-args --mode=c"));
+}
+
+test "bubblesub.run runs command lines inside the same undo step" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.fill(&.{ "alpha", "beta" });
+    try f.load(
+        \\bubblesub.command { names = "t-nested", run = function(ctx)
+        \\  bubblesub.events.set(1, { text = "one" })
+        \\  assert(bubblesub.run("sub-set --text=two -t 2"))
+        \\  local ok, message = bubblesub.run("this-command-does-not-exist")
+        \\  bubblesub.log(("nested: %s %s"):format(tostring(ok), message))
+        \\end }
+    );
+    try testing.expect(f.api.undo.push());
+    const depth_before = f.api.undo.depth();
+
+    try f.expectRun("t-nested", true, "nested: false");
+    try f.expectRun("t-nested", true, "this-command-does-not-exist");
+    try testing.expectEqualStrings("one", f.api.subs.events().get(0).text);
+    try testing.expectEqualStrings("two", f.api.subs.events().get(1).text);
+    // Two runs of the command: two undo steps, none for the nested `sub-set`.
+    try testing.expectEqual(depth_before + 1, f.api.undo.depth());
+    try f.api.undo.undo();
+    try testing.expectEqualStrings("alpha", f.api.subs.events().get(0).text);
+    try testing.expectEqualStrings("beta", f.api.subs.events().get(1).text);
+}
+
+test "ctx:time evaluates time expressions" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.load(
+        \\bubblesub.command { names = "t-time", args = { { "expr" } }, run = function(ctx)
+        \\  bubblesub.log(("time=%d"):format(ctx:time(ctx.args.expr, 1000)))
+        \\end }
+    );
+    try f.expectRun("t-time 500ms", true, "time=500");
+    try f.expectRun("t-time +1s", true, "time=2000");
+    try f.expectRun("t-time nonsense", false, "nonsense");
+}
+
+// ---------------------------------------------------------------------------
+// Sandbox and limits
+// ---------------------------------------------------------------------------
+
+test "scripts get no file, process, module or debug access" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.load(
+        \\bubblesub.command { names = "t-sandbox", run = function(ctx)
+        \\  for _, name in ipairs({ "io", "os", "package", "require", "debug", "dofile", "loadfile" }) do
+        \\    assert(_G[name] == nil, name .. " is available")
+        \\  end
+        \\  -- Text chunks load (with an explicit environment too) ...
+        \\  assert(load("return 1 + 1")() == 2)
+        \\  assert(load("return x", "chunk", "b", { x = 5 })() == 5)
+        \\  -- ... precompiled ones do not, whatever mode is asked for.
+        \\  local chunk, message = load(string.dump(function() end), "dumped", "b")
+        \\  assert(chunk == nil)
+        \\  print("binary:", message)
+        \\  print("libraries:", type(string.format), type(table.concat), type(math.floor),
+        \\    type(utf8.len), type(coroutine.wrap), utf8.len("字幕"))
+        \\end }
+    );
+    try f.expectRun("t-sandbox", true, "binary:\tattempt to load a binary chunk (mode is 't')");
+    try f.expectRun("t-sandbox", true, "libraries:\tfunction\tfunction\tfunction\tfunction\tfunction\t2");
+}
+
+test "a runaway command is stopped by the timeout, even through pcall" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.load(
+        \\bubblesub.command { names = "t-loop", run = function(ctx) while true do end end }
+        \\bubblesub.command { names = "t-swallow", run = function(ctx)
+        \\  while true do pcall(function() while true do end end) end
+        \\end }
+        \\bubblesub.command { names = "t-coroutine", run = function(ctx)
+        \\  local co = coroutine.wrap(function() while true do end end)
+        \\  co()
+        \\end }
+        \\bubblesub.command { names = "t-quick", run = function(ctx) bubblesub.log("still alive") end }
+    );
+    try f.expectRun("t-loop", false, "test.lua:1: the plugin ran for longer than 0.2 s");
+    try f.expectRun("t-swallow", false, "the plugin ran for longer than 0.2 s");
+    try f.expectRun("t-coroutine", false, "the plugin ran for longer than 0.2 s");
+    // The state is still usable afterwards.
+    try f.expectRun("t-quick", true, "still alive");
+}
+
+test "a script that loops while loading is stopped and skipped" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.write("loop.lua", "while true do end");
+    try f.installExample();
+    f.sink.clear();
+    f.host.?.reload();
+
+    try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
     const text = try f.logText();
     defer testing.allocator.free(text);
-    try expectContains(text, "c-test-stress: done");
-    // The out-of-range `event_get` check inside the plugin logged nothing.
-    try testing.expect(std.mem.find(u8, text, "unexpected event") == null);
+    try expectContains(text, "problem loading module loop:");
+    try expectContains(text, "the plugin ran for longer than");
+}
+
+test "a script cannot allocate beyond its memory budget" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.load(
+        \\bubblesub.command { names = "t-hog", run = function(ctx)
+        \\  local big = ("x"):rep(64 * 1024 * 1024)
+        \\end }
+        \\bubblesub.command { names = "t-quick", run = function(ctx) bubblesub.log("still alive") end }
+    );
+    try f.expectRun("t-hog", false, "not enough memory");
+    try f.expectRun("t-quick", true, "still alive");
+}
+
+test "declarations and edits are only possible at the right time" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.fill(&.{"alpha"});
+    try f.load(
+        \\saved = nil
+        \\bubblesub.command { names = "t-keep", run = function(ctx) saved = ctx end }
+        \\bubblesub.command { names = "t-stale", run = function(ctx) saved:fail("late") end }
+        \\bubblesub.command { names = "t-declare", run = function(ctx)
+        \\  bubblesub.command { names = "late", run = function() end }
+        \\end }
+        \\bubblesub.command { names = "t-menu", run = function(ctx) bubblesub.menu("Late", "noop") end }
+        \\bubblesub.command { names = "t-look",
+        \\  enabled = function(ctx) bubblesub.events.set(1, { text = "changed" }); return true end,
+        \\  run = function(ctx) end }
+    );
+
+    try testing.expect(try f.api.cmd.runCmdlineSync("t-keep"));
+    try f.expectRun("t-stale", false, "this ctx belongs to a command that has finished");
+    try f.expectRun("t-declare", false, "bubblesub.command can only be called while the script loads");
+    try f.expectRun("t-menu", false, "bubblesub.menu can only be called while the script loads");
+
+    // `enabled` may look but not touch: the error disables the command.
+    f.sink.clear();
+    const invocations = try f.api.cmd.parseCmdline("t-look");
+    defer f.api.cmd.freeInvocations(invocations);
+    try testing.expect(!f.api.cmd.invocationEnabled(&invocations[0]));
+    const text = try f.logText();
+    defer testing.allocator.free(text);
+    try expectContains(text, "problem checking whether t-look is enabled:");
+    try expectContains(text, "bubblesub.events.set is not available in enabled()");
+    try testing.expectEqualStrings("alpha", f.api.subs.events().get(0).text);
+}
+
+// ---------------------------------------------------------------------------
+// enabled
+// ---------------------------------------------------------------------------
+
+test "enabled decides whether a command can run" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.load(
+        \\bubblesub.command { names = "t-needs-subs",
+        \\  enabled = function(ctx) return bubblesub.events.count() > 0 end,
+        \\  run = function(ctx) bubblesub.log("ran") end }
+    );
+    const command = f.api.cmd.get("t-needs-subs").?;
+    try testing.expect(command.isEnabled != null);
+
+    const invocations = try f.api.cmd.parseCmdline("t-needs-subs");
+    defer f.api.cmd.freeInvocations(invocations);
+    try testing.expect(!f.api.cmd.invocationEnabled(&invocations[0]));
+
+    try f.fill(&.{"alpha"});
+    try testing.expect(f.api.cmd.invocationEnabled(&invocations[0]));
+    try f.expectRun("t-needs-subs", true, "ran");
+}
+
+test "a command without enabled is always enabled" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.installExample();
+    f.host.?.reload();
+
+    const command = f.api.cmd.get("sub-swap-text-note").?;
+    try testing.expect(command.isEnabled == null);
+
+    const invocations = try f.api.cmd.parseCmdline("sub-swap-text-note");
+    defer f.api.cmd.freeInvocations(invocations);
+    try testing.expectEqual(@as(usize, 1), invocations.len);
+    try testing.expect(f.api.cmd.invocationEnabled(&invocations[0]));
+}
+
+// ---------------------------------------------------------------------------
+// bubblesub.re
+// ---------------------------------------------------------------------------
+
+test "regular expressions go through PCRE2" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try f.load(
+        \\bubblesub.command { names = "t-re", run = function(ctx)
+        \\  local re = bubblesub.re
+        \\  local m = re.find("(\\w+)=(\\d+)?", "key=12 x=")
+        \\  bubblesub.log(("find %d %d %s %s %s"):format(m.start, m.stop, m.text, m[1], m[2]))
+        \\  local all = re.find_all("\\{[^}]*\\}", "{\\b1}字幕{\\i1}")
+        \\  bubblesub.log(("all %d %s %s %d"):format(#all, all[1].text, all[2].text, all[2].start))
+        \\  local x = re.find_all("(\\w+)=(\\d+)?", "a=1 b=")
+        \\  bubblesub.log(("missing %s"):format(tostring(x[2][2])))
+        \\  local text, count = re.replace("A", "banana", "o", { ignore_case = true })
+        \\  bubblesub.log(("replace %s %d"):format(text, count))
+        \\  bubblesub.log(("literal %s"):format(re.replace("$.", "1$.2", "#", { literal = true })))
+        \\  bubblesub.log(("none %s"):format(tostring(re.find("z", "abc"))))
+        \\end }
+        \\bubblesub.command { names = "t-re-bad", run = function(ctx) bubblesub.re.find("(", "x") end }
+    );
+    try f.expectRun("t-re", true, "find 1 6 key=12 key 12");
+    try f.expectRun("t-re", true, "all 2 {\\b1} {\\i1} 12");
+    try f.expectRun("t-re", true, "missing false");
+    try f.expectRun("t-re", true, "replace bonono 3");
+    try f.expectRun("t-re", true, "literal 1#2");
+    try f.expectRun("t-re", true, "none nil");
+    try f.expectRun("t-re-bad", false, "missing closing parenthesis at offset 1");
 }
 
 // ---------------------------------------------------------------------------
@@ -529,13 +827,15 @@ test "menu items are collected and sorted by label without mnemonics" {
     defer f.deinit();
 
     try f.installExample();
-    try f.installCPlugin();
+    try f.write("other.lua",
+        \\bubblesub.menu("&Checks/Run noop", "noop")
+    );
     f.host.?.reload();
 
     const items = f.host.?.menuItems();
-    // "&C tests" < "&Subtitle tools" once the mnemonics are stripped.
+    // "&Checks" < "&Subtitle tools" once the mnemonics are stripped.
     try testing.expectEqual(@as(usize, 2), items.len);
-    try testing.expectEqualStrings("&C tests", items[0].label.?);
+    try testing.expectEqualStrings("&Checks", items[0].label.?);
     try testing.expectEqualStrings("&Subtitle tools", items[1].label.?);
 
     const subtitles = items[1];
@@ -560,28 +860,18 @@ test "menu items are collected and sorted by label without mnemonics" {
 // Reload
 // ---------------------------------------------------------------------------
 
-test "reloading unloads the old plugins before loading the new ones" {
+test "reloading replaces the old scripts with the current files" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
 
-    try f.installExample();
-    f.host.?.reload();
-    try testing.expect(f.api.cmd.get("sub-swap-text-note") != null);
+    try f.load("bubblesub.command { names = 'old-cmd', run = function() end }");
+    try testing.expect(f.api.cmd.get("old-cmd") != null);
 
-    // Replace the plugin with the C one: the example's commands vanish.
-    try f.tmp.dir.deleteFile(testing.io, "sub_swap" ++ sfx);
-    try f.installCPlugin();
-    f.sink.clear();
-
-    f.host.?.reload();
-    try testing.expect(f.api.cmd.get("sub-swap-text-note") == null);
-    try testing.expect(f.api.cmd.get("c-test-upper") != null);
+    try f.load("bubblesub.command { names = 'new-cmd', run = function() end }");
+    try testing.expect(f.api.cmd.get("old-cmd") == null);
+    try testing.expect(f.api.cmd.get("new-cmd") != null);
     try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
-
-    const text = try f.logText();
-    defer testing.allocator.free(text);
-    try expectContains(text, "sub-swap plugin unloaded");
 }
 
 test "reload-cmds reloads the plugins without leaking their commands" {
@@ -590,16 +880,12 @@ test "reload-cmds reloads the plugins without leaking their commands" {
     defer f.deinit();
 
     try f.installExample();
-    try cmd_register(&f);
+    try installReloadHook(&f);
     f.host.?.reload();
 
     // `reload-cmds` empties the registry, then the reload hook registers the
-    // core commands and the plugins again; the plugin's unload hook ran.
-    f.sink.clear();
+    // core commands and the plugins again.
     try testing.expect(try f.api.cmd.runCmdlineSync("reload-cmds"));
-    const text = try f.logText();
-    defer testing.allocator.free(text);
-    try expectContains(text, "sub-swap plugin unloaded");
     try testing.expect(f.api.cmd.get("sub-swap-text-note") != null);
 
     // A second reload keeps a single copy of each command.
@@ -610,9 +896,9 @@ test "reload-cmds reloads the plugins without leaking their commands" {
     try testing.expectEqual(@as(usize, 2), user.len);
 }
 
-/// Installs the reload hook `main.zig` uses: a fresh host on every reload,
-/// after the core commands.
-fn cmd_register(f: *Fixture) !void {
+/// Installs the reload hook `main.zig` uses: the core commands, then the
+/// plugins.
+fn installReloadHook(f: *Fixture) !void {
     const Reload = struct {
         fn call(ctx: *anyopaque) anyerror!void {
             const fixture: *Fixture = @ptrCast(@alignCast(ctx));
@@ -623,58 +909,35 @@ fn cmd_register(f: *Fixture) !void {
     f.api.cmd.setReloadHook(.{ .ctx = f, .call = Reload.call });
 }
 
-// ---------------------------------------------------------------------------
-// Reloading from inside a plugin command (D3)
-// ---------------------------------------------------------------------------
-
 test "reload-cmds from inside a plugin command is deferred, not executed under it" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
 
-    try f.installCPlugin();
-    try cmd_register(&f);
-    f.host.?.reload();
-    try testing.expect(f.api.cmd.get("c-test-report") != null);
-    f.sink.clear();
+    try installReloadHook(&f);
+    try f.load(
+        \\bubblesub.command { names = "t-reload", run = function(ctx)
+        \\  assert(bubblesub.run("reload-cmds"))
+        \\  -- The state is still alive and usable after the request.
+        \\  bubblesub.log("after reload: " .. bubblesub.events.count())
+        \\  return { ok = true }
+        \\end }
+    );
 
-    // The plugin runs `reload-cmds` through `run_cmdline` and then keeps using
-    // the host. Before the fix the reload unloaded the library whose frames
-    // were on the stack (SIGSEGV / freed command spec); now it is deferred to
-    // the dispatcher, so the command completes normally.
-    try testing.expect(try f.api.cmd.runCmdlineSync("c-test-report --reload"));
-    const text = try f.logText();
-    defer testing.allocator.free(text);
-    try expectContains(text, "c-test-report: reload-cmds requested");
-    try expectContains(text, "c-test-report: debug line");
-
-    // The reload is queued, not executed yet: the plugin is still loaded and
-    // its commands are still registered.
+    // Closing the state that runs the command would crash; the reload is
+    // queued instead, and the command completes normally.
+    try f.expectRun("t-reload", true, "after reload: 0");
     try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
-    try testing.expect(f.api.cmd.get("c-test-report") != null);
+    try testing.expect(f.api.cmd.get("t-reload") != null);
     try testing.expect(f.host.?.reload_pending);
 
-    // Draining the dispatcher performs it exactly once.
-    f.sink.clear();
+    // Draining the dispatcher performs it, picking up the changed file.
+    try f.write("test.lua", "bubblesub.command { names = 't-reloaded', run = function() end }");
     _ = f.queue.drain();
     try testing.expect(!f.host.?.reload_pending);
-    try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
-    try testing.expect(f.api.cmd.get("c-test-report") != null);
+    try testing.expect(f.api.cmd.get("t-reload") == null);
+    try testing.expect(f.api.cmd.get("t-reloaded") != null);
     try testing.expect(f.api.cmd.get("noop") != null);
-
-    const reloaded = try f.logText();
-    defer testing.allocator.free(reloaded);
-    try expectContains(reloaded, "c-test plugin unloaded");
-    // The reloaded plugin is a fresh mapping of the library, so its own
-    // statics start from zero (the "loaded again" note of the test plugin is
-    // not expected here).
-
-    // The deferred reload also works when the plugin is reached through a
-    // batch: the rest of the batch keeps valid commands.
-    f.sink.clear();
-    try testing.expect(try f.api.cmd.runCmdlineSync("c-test-report --reload; noop"));
-    _ = f.queue.drain();
-    try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
 }
 
 test "a repeated reload request from a plugin command coalesces" {
@@ -682,202 +945,64 @@ test "a repeated reload request from a plugin command coalesces" {
     try f.init();
     defer f.deinit();
 
-    try f.installCPlugin();
-    try cmd_register(&f);
-    f.host.?.reload();
-    f.sink.clear();
+    try installReloadHook(&f);
+    try f.load(
+        \\bubblesub.command { names = "t-reload", run = function(ctx)
+        \\  assert(bubblesub.run("reload-cmds; reload-cmds"))
+        \\end }
+    );
 
-    try testing.expect(try f.api.cmd.runCmdlineSync("c-test-report --reload"));
-    try testing.expect(try f.api.cmd.runCmdlineSync("c-test-report --reload"));
-    // Two requests, one queued reload.
+    try testing.expect(try f.api.cmd.runCmdlineSync("t-reload"));
+    try testing.expect(try f.api.cmd.runCmdlineSync("t-reload; noop"));
+    // Four requests, one queued reload.
     try testing.expect(f.host.?.reload_scheduled);
-    _ = f.queue.drain();
-    try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
-}
-
-/// Number of private plugin copies (`<plugin>.bubblesub-load-<pid>-<n>`)
-/// mapped into the process right now.
-fn mappedPluginCopies() !usize {
-    var count: usize = 0;
-    if (builtin.os.tag.isDarwin()) {
-        // dyld lists its images by index (no `dl_iterate_phdr` on Mach-O).
-        for (0..std.c._dyld_image_count()) |index| {
-            const name = std.mem.span(std.c._dyld_get_image_name(@intCast(index)));
-            if (std.mem.indexOf(u8, name, ".bubblesub-load-") != null) count += 1;
-        }
-    } else {
-        // `std.posix.dl_iterate_phdr` cannot take an empty error set.
-        const Error = error{Unexpected};
-        try std.posix.dl_iterate_phdr(&count, Error, struct {
-            fn callback(info: *std.posix.dl_phdr_info, _: usize, counter: *usize) Error!void {
-                const name = std.mem.span(info.name orelse return);
-                if (std.mem.indexOf(u8, name, ".bubblesub-load-") != null) counter.* += 1;
-            }
-        }.callback);
-    }
-    return count;
-}
-
-test "plugin libraries stay mapped after an unload and after the host is gone" {
-    // std.debug caches the address range of every module with a pointer into
-    // its unwind tables. A closed plugin whose range is reused by the next
-    // mapping makes every stack-trace capture (the debug allocator takes one
-    // per allocation) unwind through stale tables: a segfault, then a hang in
-    // the crash handler.
-    const before = try mappedPluginCopies();
-    {
-        var f: Fixture = undefined;
-        try f.init();
-        defer f.deinit();
-
-        try f.installCPlugin();
-        f.host.?.reload();
-        f.host.?.reload();
-        try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
-        try testing.expectEqual(before + 2, try mappedPluginCopies());
-    }
-    try testing.expectEqual(before + 2, try mappedPluginCopies());
-}
-
-test "a reload picks up a rebuilt plugin" {
-    var f: Fixture = undefined;
-    try f.init();
-    defer f.deinit();
-
-    // Load the example plugin, then replace the file with the C plugin (as a
-    // rebuild would) and reload: the new code must run, not the cached handle
-    // of the first `dlopen`.
-    try f.installExample();
-    f.host.?.reload();
-    try testing.expect(f.api.cmd.get("sub-swap-text-note") != null);
-    try testing.expect(f.api.cmd.get("c-test-upper") == null);
-
-    try f.tmp.dir.deleteFile(testing.io, "sub_swap" ++ sfx);
-    try f.installCPlugin();
-    f.host.?.reload();
-
-    try testing.expect(f.api.cmd.get("sub-swap-text-note") == null);
-    try testing.expect(f.api.cmd.get("c-test-upper") != null);
+    try testing.expectEqual(@as(usize, 1), f.queue.drain());
+    try testing.expect(!f.host.?.reload_scheduled);
     try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
 }
 
 // ---------------------------------------------------------------------------
-// Broken plugins
+// Broken scripts
 // ---------------------------------------------------------------------------
 
-test "a missing init symbol is logged and skipped" {
+test "broken scripts are logged and skipped, the others still load" {
     var f: Fixture = undefined;
     try f.init();
     defer f.deinit();
 
-    try f.install(no_init_path, "no_init" ++ sfx);
     try f.installExample();
+    try f.write("syntax.lua", "bubblesub.command {");
+    try f.write("runtime.lua",
+        \\bubblesub.command { names = "half-declared", run = function() end }
+        \\error("gave up")
+    );
+    try f.write("no_run.lua", "bubblesub.command { names = 'no-run' }");
+    try f.write("bad_arg.lua",
+        \\bubblesub.command { names = "bad-arg", args = { { "x", "--x", type = "number" } }, run = function() end }
+    );
+    try f.write("bad_name.lua", "bubblesub.command { names = 'has space', run = function() end }");
+    try f.write("bad_menu.lua", "bubblesub.menu('A//B', 'noop')");
+    try f.write("binary.lua", "\x1bLua garbage");
     f.sink.clear();
-
     f.host.?.reload();
-    // The broken plugin did not stop the good one.
+
     try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
     try testing.expect(f.api.cmd.get("sub-swap-text-note") != null);
+    // Nothing a failed script declared survives.
+    try testing.expect(f.api.cmd.get("half-declared") == null);
+    try testing.expect(f.api.cmd.get("no-run") == null);
+    try testing.expect(f.api.cmd.get("bad-arg") == null);
+    try testing.expectEqual(@as(usize, 1), f.host.?.menuItems().len);
 
     const text = try f.logText();
     defer testing.allocator.free(text);
-    try expectContains(text, "problem loading module no_init:");
-    try expectContains(text, "does not export bubblesub_plugin_init");
-}
-
-test "a foreign ABI version is logged and skipped without calling init" {
-    var f: Fixture = undefined;
-    try f.init();
-    defer f.deinit();
-
-    try f.install(bad_version_path, "bad_version" ++ sfx);
-    f.sink.clear();
-
-    f.host.?.reload();
-    try testing.expectEqual(@as(usize, 0), f.host.?.pluginCount());
-
-    const text = try f.logText();
-    defer testing.allocator.free(text);
-    try expectContains(text, "problem loading module bad_version:");
-    try expectContains(text, "unsupported plugin ABI version 99");
-    try testing.expect(std.mem.find(u8, text, "init must never be called") == null);
-}
-
-test "a failing init rolls back its registrations" {
-    var f: Fixture = undefined;
-    try f.init();
-    defer f.deinit();
-
-    try f.install(bad_init_path, "bad_init" ++ sfx);
-    f.sink.clear();
-
-    f.host.?.reload();
-    try testing.expectEqual(@as(usize, 0), f.host.?.pluginCount());
-    try testing.expect(f.api.cmd.get("bad-init-command") == null);
-    try testing.expectEqual(@as(usize, 0), f.host.?.menuItems().len);
-
-    const text = try f.logText();
-    defer testing.allocator.free(text);
-    try expectContains(text, "problem loading module bad_init:");
-    try expectContains(text, "bubblesub_plugin_init returned 7");
-}
-
-test "an invalid command description is rejected by the host" {
-    var f: Fixture = undefined;
-    try f.init();
-    defer f.deinit();
-
-    try f.install(bad_command_path, "bad_command" ++ sfx);
-    f.sink.clear();
-
-    f.host.?.reload();
-    // The plugin's init succeeded; the invalid command was refused with -1
-    // and nothing was registered.
-    try testing.expectEqual(@as(usize, 1), f.host.?.pluginCount());
-    const user = try f.api.cmd.allOfOrigin(testing.allocator, .user);
-    defer testing.allocator.free(user);
-    try testing.expectEqual(@as(usize, 0), user.len);
-
-    const text = try f.logText();
-    defer testing.allocator.free(text);
-    try testing.expect(std.mem.find(u8, text, "an invalid command was accepted") == null);
-}
-
-test "a file that is not a shared library is logged and skipped" {
-    var f: Fixture = undefined;
-    try f.init();
-    defer f.deinit();
-
-    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "garbage" ++ sfx, .data = "not a shared library" });
-    f.sink.clear();
-
-    f.host.?.reload();
-    try testing.expectEqual(@as(usize, 0), f.host.?.pluginCount());
-    const text = try f.logText();
-    defer testing.allocator.free(text);
-    try expectContains(text, "problem loading module garbage:");
-    try expectContains(text, "cannot open the shared library");
-}
-
-// ---------------------------------------------------------------------------
-// is_enabled and disabled commands
-// ---------------------------------------------------------------------------
-
-test "a plugin command without is_enabled is always enabled" {
-    var f: Fixture = undefined;
-    try f.init();
-    defer f.deinit();
-
-    try f.installExample();
-    f.host.?.reload();
-
-    const command = f.api.cmd.get("sub-swap-text-note").?;
-    try testing.expect(command.isEnabled == null);
-
-    const invocations = try f.api.cmd.parseCmdline("sub-swap-text-note");
-    defer f.api.cmd.freeInvocations(invocations);
-    try testing.expectEqual(@as(usize, 1), invocations.len);
-    try testing.expect(f.api.cmd.invocationEnabled(&invocations[0]));
+    try expectContains(text, "problem loading module syntax:\nsyntax.lua:1:");
+    try expectContains(text, "problem loading module runtime:\nruntime.lua:2: gave up");
+    try expectContains(text, "command \"no-run\": 'run' must be a function");
+    try expectContains(text, "command \"bad-arg\", argument \"x\": unknown type \"number\"");
+    try expectContains(text, "invalid command name \"has space\"");
+    try expectContains(text, "invalid menu path \"A//B\"");
+    try expectContains(text, "problem loading module binary:\nattempt to load a binary chunk");
 }
 
 // ---------------------------------------------------------------------------

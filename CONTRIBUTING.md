@@ -63,7 +63,7 @@ and its own `test-<module>` step, declared in `build.zig` (`mods`):
 | `api` | subtitles, undo, playback, GUI hooks, caches | `api/` |
 | `cmd` | built-in commands | `cmd/` |
 | `ui` | GTK 4 front-end, neovim RPC (`zig-msgpack`) | `ui/` |
-| `plugin` | plugin host and C ABI | `pluginbase` + `api/cmd.py` |
+| `plugin` | Lua 5.5 plugin host: sandbox, `bubblesub` API | `pluginbase` + `api/cmd.py` |
 | `protocol` | the CLI's wire contract (pure Zig, shared with the client) | — |
 | `control` | control server, CLI runner, headless frontend | — |
 
@@ -108,7 +108,7 @@ Rules of thumb, the same ones the Python program followed:
   runs it under Xvfb.
 - Linux and macOS (arm64) build from the same sources. A platform difference
   is a `builtin.os.tag` check at the place that needs it (the GL entry points
-  of the mpv renderer, the plugin suffix, the Option key, the default UI
+  of the mpv renderer, the Lua build flags, the Option key, the default UI
   font, the menu bar, which is the system one on macOS, the dark mode, which
   GTK does not learn from macOS); what GTK does not cover on macOS goes
   through `src/ui/macos.zig` (CoreFoundation and the Objective-C runtime:
@@ -123,7 +123,13 @@ Rules of thumb, the same ones the Python program followed:
 
 ## Plugin development
 
-The ABI is a plain C interface ([`src/plugin/bubblesub_plugin.h`](src/plugin/bubblesub_plugin.h));
-[`examples/plugin`](examples/plugin) is a complete Zig plugin and
-`src/plugin/testdata/c_plugin.c` a C one. `zig build test-plugin` builds both
-and runs them against the host, so it doubles as the ABI's regression test.
+Plugins are Lua 5.5 scripts; the API is described in the README
+(*Plugins*) and [`examples/plugin/sub_swap.lua`](examples/plugin/sub_swap.lua)
+is a complete one. Lua is compiled in from the pinned release
+(`build.zig.zon`), with its symbols hidden: libmpv links its own Lua on
+Linux, and the two must never bind to each other. The `io`, `os`, `package`
+and `debug` libraries are not even compiled. `src/plugin/library.zig` is
+everything a script can reach; a function there runs inside a protected call
+and may raise, so it does its Zig work (with its cleanup) before anything that
+can raise (`src/plugin/lua.zig` explains why). `zig build test-plugin` loads
+the example and test scripts against a real `Api`.

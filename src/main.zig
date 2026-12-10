@@ -320,8 +320,8 @@ fn onStartup(application: ?*c.GObject, data: ?*anyopaque) callconv(.c) void {
         std.process.exit(1);
     };
 
-    // The plugin host lives as long as the API: it holds the loaded libraries
-    // and the menu the UI reads.
+    // The plugin host lives as long as the API: it holds the scripts' Lua
+    // states and the menu the UI reads.
     state.plugins = plugin.Host.create(gpa, state.io, &state.api, .{}) catch |err| blk: {
         state.api.log.err("cannot create the plugin host: {s}", .{@errorName(err)});
         break :blk null;

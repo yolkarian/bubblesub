@@ -14,7 +14,7 @@
 
 ## Features
 
-- **Zig - native, plugin API over a C ABI**
+- **Zig - native, Lua 5.5 plugins**
 - Video preview
 - Audio preview (spectrogram)
 - Video band for quick assessment of scene boundaries
@@ -226,8 +226,7 @@ generated the same way with `zig build skill`.
 #### API
 
 For the API documentation, please consult the doc comments in `src/api/`.
-The plugin ABI is documented in
-[`src/plugin/bubblesub_plugin.h`](src/plugin/bubblesub_plugin.h).
+The plugin API is described below ([Plugins](#plugins)).
 
 #### Configuration and plugins
 
@@ -237,52 +236,99 @@ The plugin ABI is documented in
     - `hotkeys.conf`: configurable user hotkeys (`Primary` is Ctrl on Linux
       and Cmd on macOS)
     - `menu.conf`: configurable additional user menus
-- `$XDG_CONFIG_HOME/bubblesub/scripts`: contains user plugins
+- `$XDG_CONFIG_HOME/bubblesub/scripts`: contains user plugins (`*.lua`)
 - `$XDG_CACHE_HOME/bubblesub/`: used to cache time codes and such
   (`~/.cache/bubblesub/` when unset)
 
-User plugins are shared libraries (`*.so`; `*.dylib` on macOS) exporting
-`bubblesub_plugin_init`.
-They are loaded in sorted file name order when the editor starts and whenever
-`reload-cmds` runs (menu: *Plugins → Reload plugins*), so a rebuilt plugin is
-picked up without restarting. A plugin that cannot be loaded (not a shared
-library, missing `bubblesub_plugin_init`, a different ABI version, a failing
-`init`) is reported as `problem loading module <name>:` followed by the reason,
-and the remaining plugins still load.
+#### Plugins
 
-Each load maps a private copy of the file with a name the dynamic loader has
-never seen, so a rebuilt library really replaces the running code (`dlopen`
-would otherwise return the handle of the copy loaded earlier). Unloading a plugin runs
-its `on_unload` hook, drops its commands and menu entries and frees everything
-the host copied out of it, but the library itself stays mapped until the program
-exits: unmapping code that may still be on the stack (a plugin command that ran
-`reload-cmds`, or a stack trace of it) is a use-after-free. `reload-cmds`
-requested from inside a plugin command is therefore deferred until the command
-returns.
+Plugins are Lua 5.5 scripts (`*.lua`) in the `scripts` directory. They are
+loaded in sorted file name order when the editor starts and whenever
+`reload-cmds` runs (menu: *Plugins → Reload plugins*), so an edited script is
+picked up without restarting. A script that cannot be loaded (syntax error, an
+error while its body runs, an invalid declaration) is reported as
+`problem loading module <name>:` followed by the reason, nothing it declared
+is registered, and the remaining scripts still load. `reload-cmds` requested
+from inside a plugin command is deferred until the command returns.
 
-A plugin registers commands and "Plugins" menu entries through the host API it
-receives in `bubblesub_plugin_init`; the API gives it access to the subtitles
-(event getters/setters, insertion and removal), the selection, the undo stack,
-the playhead, argument parsing (`SubtitlesSelection` and `Pts` expressions) and
-logging, and (ABI version 2) a structured result that `bubblesub-cli` prints.
-The host still loads version 1 plugins. The ABI is a plain C interface
-(`src/plugin/bubblesub_plugin.h`), so plugins can be written in any language
-that can build a shared library:
+The [example plugin](examples/plugin/sub_swap.lua) is a complete one:
+`sub-swap-text-note` swaps the text and the notes of the selected subtitles
+and has a "Subtitle tools" submenu. Install it by copying it:
 
-- [Zig example plugin](examples/plugin): `sub-swap-text-note` swaps the text
-  and the notes of the selected subtitles in one undo step, has a "Subtitle
-  tools" submenu and documents the build and installation steps:
+```sh
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/bubblesub/scripts"
+cp examples/plugin/sub_swap.lua "${XDG_CONFIG_HOME:-$HOME/.config}/bubblesub/scripts/"
+```
 
-  ```sh
-  cd examples/plugin && zig build
-  mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/bubblesub/scripts"
-  cp zig-out/lib/libsub_swap.so \
-     "${XDG_CONFIG_HOME:-$HOME/.config}/bubblesub/scripts/"
-  # macOS: cp zig-out/lib/libsub_swap.dylib instead
+**Sandbox.** Every script runs in a Lua state of its own with the language
+and its pure libraries (`string`, `table`, `math`, `utf8`, `coroutine`) plus
+the `bubblesub` table below, and nothing else: no `io`, `os`, `package`/
+`require` or `debug`, `dofile`/`loadfile` are removed and `load` only accepts
+source text. `print` writes to the log. A state may use 256 MiB of memory,
+and Lua code that runs for longer than 5 s in one go (its body at load time,
+a command, an `enabled` check) is stopped with an error, even through
+`pcall`; time spent in dialogs and in commands started with `bubblesub.run`
+does not count.
 
-- a C plugin `#include`s `src/plugin/bubblesub_plugin.h` and is otherwise
-  built like any other shared library (see
-  `src/plugin/testdata/c_plugin.c` for a complete example).
+**Declaring commands** — only while the script loads:
+
+```lua
+bubblesub.command {
+    names = { "my-command", "alias" },  -- or a single string
+    help = "One line for the command list.",
+    help_extra = "More text for `help my-command`.",   -- optional
+    kind = "edit",       -- optional: query, edit, state, presentation, interactive, app
+    silent = false,      -- optional: true = do not echo the invocation
+    args = {             -- optional, like argparse
+        { "target", "-t", "--target", type = "selection", default = "selected",
+          help = "subtitles to process" },
+        { "count", "-n", type = "int", default = 1 },
+        { "loud", "--loud", action = "store_true" },
+        { "name", optional = true },                 -- a positional
+    },
+    enabled = function(ctx) return bubblesub.events.count() > 0 end,  -- optional
+    run = function(ctx) ... end,
+}
+bubblesub.menu("&Tools/&My command", "my-command -t all")
+bubblesub.menu("&Tools/-")    -- separator
+```
+
+Argument fields: the name (`dest`) and the flags (none for a positional),
+`type` (`string`, `int`, `float`, `bool`, `choice`, `selection`, `time`,
+`path`, `expr`, `color`), `default`, `help`, `required`, `optional`,
+`choices`, `metavar`, `action` (`store`, `store_true`, `store_false`,
+`store_const` with `const`) and `group` (1-based index into the command's
+`groups = { { required = true }, … }` of mutually exclusive arguments).
+
+**Running.** `run(ctx)` gets `ctx.name` and `ctx.args` (flags are booleans,
+`int`/`float` arguments numbers, the rest strings; arguments not given are
+absent) and the methods `ctx:indexes(expr)` (a subtitle selection such as
+`selected`, `all`, `1,3..5` → 1-based indexes), `ctx:time(expr[, origin])` (a
+time expression → milliseconds), `ctx:fail(message)`,
+`ctx:unavailable(message)` and `ctx:cancel()`. A command is one undo step,
+including the commands it runs. A table returned by `run` becomes the
+command's structured result, which `bubblesub-cli` prints. A Lua error fails
+the command with its position and a traceback; `ctx:fail` gives a plain
+message instead. `enabled(ctx)` may look at the subtitles but not change them.
+
+**The `bubblesub` table** (indexes are 1-based, times milliseconds):
+
+| Function | |
+|:--|:--|
+| `events.count()`, `events.get(i)` | subtitles; `get` returns `{ start, end, style, actor, text, note, effect, layer, margin_left, margin_right, margin_vertical, comment }` |
+| `events.set(i, fields)` | changes the given fields |
+| `events.insert(i, fields)` | a new subtitle at `i` (`count() + 1` appends); the style defaults to the file's default one |
+| `events.remove(i[, n])` | removes `n` (default 1) subtitles |
+| `selection.get()`, `selection.set(indexes)` | the selected subtitles |
+| `run(cmdline)` | runs a command line → `true`, or `false` and a message |
+| `pts()`, `audio_selection()`, `default_style()` | playhead, audio selection (start, end or `nil`), default style |
+| `log(text[, level])` | `debug`, `info` (default), `warning` or `error` |
+| `re.find(pattern, text[, options])`, `re.find_all(…)` | PCRE2 matches: `{ start, stop, text, [1..n] = groups }` (`string.sub` positions; `false` for a group that did not match) |
+| `re.replace(pattern, text, replacement[, options])` | → new text, count; the replacement is literal |
+
+`options` of `re` is `{ ignore_case = true, literal = true }`. Changing the
+subtitles, the selection or running commands is only possible while a command
+runs.
 
 #### Architecture
 
@@ -301,7 +347,7 @@ own `test-<module>` build step:
 | `api` | program state: subtitles, undo, playback, GUI hooks, caches | `api/` |
 | `cmd` | every built-in command | `cmd/` |
 | `ui` | GTK 4 front-end | `ui/` (Qt5) |
-| `plugin` | shared-library plugin host and C ABI | `pluginbase` + `api/cmd.py` |
+| `plugin` | Lua 5.5 plugin host (sandbox, `bubblesub` API) | `pluginbase` + `api/cmd.py` |
 | `protocol` | the CLI's wire contract: session records, error codes | — |
 | `control` | control server (Unix socket on the GLib loop), CLI runner, headless frontend | — |
 | `src/cli/` | `bubblesub-cli`, a static client, and the generated help and skill | — |

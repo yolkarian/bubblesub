@@ -62,7 +62,7 @@ const mods = [_]Mod{
     .{ .name = "spell", .root = "src/spell/root.zig", .deps = &.{ "util", "ass_tags", "c_enchant" } },
     .{ .name = "api", .root = "src/api/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "z2d" } },
     .{ .name = "cmd", .root = "src/cmd/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api" } },
-    .{ .name = "plugin", .root = "src/plugin/root.zig", .deps = &.{ "util", "fmt", "cfg", "api", "cmd" }, .test_step = false },
+    .{ .name = "plugin", .root = "src/plugin/root.zig", .deps = &.{ "util", "fmt", "cfg", "api", "cmd", "c_lua" }, .test_step = false },
     .{ .name = "control", .root = "src/control/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "cmd", "protocol", "c_glib" } },
     .{ .name = "ui", .root = "src/ui/root.zig", .deps = &.{ "util", "fmt", "ass_tags", "cfg", "media", "spell", "api", "cmd", "plugin", "c_gtk", "c_mpv", "msgpack" } },
 };
@@ -86,6 +86,44 @@ pub fn build(b: *std.Build) void {
             .link_system_libs = sys.items,
         });
         registry.put(b.allocator, lib.name, t.mod) catch @panic("OOM");
+    }
+    // Lua 5.5 for the plugins, compiled in from the pinned release instead of
+    // a system library: its symbols stay hidden, so they never bind to (or
+    // get bound by) the Lua 5.2 that libmpv links on Linux.
+    {
+        const lua_src = b.dependency("lua", .{});
+        const lua_lib = b.addLibrary(.{
+            .name = "lua",
+            .linkage = .static,
+            .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+        });
+        // The core and the libraries the plugins can use. `liolib.c`,
+        // `loslib.c`, `loadlib.c` and `ldblib.c` (and `linit.c`, which
+        // references them) are left out on purpose: plugins get no file,
+        // process or module access (see `src/plugin/host.zig`).
+        lua_lib.root_module.addCSourceFiles(.{
+            .root = lua_src.path("src"),
+            .files = &.{
+                "lapi.c",     "lcode.c",    "lctype.c",   "ldebug.c",  "ldo.c",      "ldump.c",    "lfunc.c",
+                "lgc.c",      "llex.c",     "lmem.c",     "lobject.c", "lopcodes.c", "lparser.c",  "lstate.c",
+                "lstring.c",  "ltable.c",   "ltm.c",      "lundump.c", "lvm.c",      "lzio.c",     "lauxlib.c",
+                "lbaselib.c", "lcorolib.c", "lmathlib.c", "lstrlib.c", "ltablib.c",  "lutf8lib.c",
+            },
+            .flags = &.{
+                "-std=gnu99",
+                if (target.result.os.tag == .macos) "-DLUA_USE_MACOSX" else "-DLUA_USE_LINUX",
+                "-fvisibility=hidden",
+            },
+        });
+        const t: Translator = .init(tc_dep, .{
+            .name = "c_lua",
+            .c_source_file = b.path("src/c/lua.h"),
+            .target = target,
+            .optimize = optimize,
+        });
+        t.addIncludePath(lua_src.path("src"));
+        t.linkLibrary(lua_lib);
+        registry.put(b.allocator, "c_lua", t.mod) catch @panic("OOM");
     }
     for (zig_packages) |pkg| {
         const dep = b.dependency(pkg.dependency, .{ .target = target, .optimize = optimize });
@@ -127,75 +165,31 @@ pub fn build(b: *std.Build) void {
         test_all.dependOn(&run.step);
     }
 
-    // Plugins: the module's tests load real shared libraries, so the example
-    // plugin (`examples/plugin`) and the C test plugins are built here and
-    // their paths are handed to the test through build options. The test
-    // module is separate from the `plugin` module the executable uses, so the
-    // generated options file does not leak into the application build.
+    // Plugins: the module's tests load the example plugin
+    // (`examples/plugin/sub_swap.lua`), whose path reaches them through a
+    // build option. The test module is separate from the `plugin` module the
+    // executable uses, so the generated options file does not leak into the
+    // application build.
     {
         const test_mod = b.createModule(.{
             .root_source_file = b.path("src/plugin/root.zig"),
             .target = target,
             .optimize = optimize,
         });
-        for ([_][]const u8{ "util", "fmt", "cfg", "api", "cmd" }) |dep| {
+        for ([_][]const u8{ "util", "fmt", "cfg", "api", "cmd", "c_lua" }) |dep| {
             test_mod.addImport(dep, registry.get(dep).?);
         }
+        const options = b.addOptions();
+        options.addOptionPath("example_plugin", b.path("examples/plugin/sub_swap.lua"));
+        test_mod.addOptions("plugin_test_options", options);
 
         const plugin_tests = b.addTest(.{
             .name = "test-plugin",
             .root_module = test_mod,
             .filters = if (test_filter) |f| b.dupeStrings(&.{f}) else &.{},
         });
-
-        const abi_mod = b.createModule(.{
-            .root_source_file = b.path("src/plugin/abi.zig"),
-            .target = target,
-            .optimize = optimize,
-        });
-        const example_mod = b.createModule(.{
-            .root_source_file = b.path("examples/plugin/src/plugin.zig"),
-            .target = target,
-            .optimize = optimize,
-        });
-        example_mod.addImport("bubblesub_plugin", abi_mod);
-        const example = b.addLibrary(.{
-            .name = "sub_swap",
-            .root_module = example_mod,
-            .linkage = .dynamic,
-        });
-
-        const CPlugin = struct { name: []const u8, source: []const u8 };
-        const c_plugins = [_]CPlugin{
-            .{ .name = "c_plugin", .source = "src/plugin/testdata/c_plugin.c" },
-            .{ .name = "bad_version", .source = "src/plugin/testdata/bad_version.c" },
-            .{ .name = "bad_init", .source = "src/plugin/testdata/bad_init.c" },
-            .{ .name = "bad_command", .source = "src/plugin/testdata/bad_command.c" },
-            .{ .name = "no_init", .source = "src/plugin/testdata/no_init.c" },
-        };
-
-        const options = b.addOptions();
-        options.addOptionPath("example_plugin", example.getEmittedBin());
-        inline for (c_plugins) |spec| {
-            const c_mod = b.createModule(.{
-                .target = target,
-                .optimize = optimize,
-                .link_libc = true,
-            });
-            c_mod.addCSourceFile(.{ .file = b.path(spec.source), .flags = &.{} });
-            c_mod.addIncludePath(b.path("src/plugin"));
-            const artifact = b.addLibrary(.{
-                .name = spec.name,
-                .root_module = c_mod,
-                .linkage = .dynamic,
-            });
-            options.addOptionPath(spec.name, artifact.getEmittedBin());
-        }
-
-        plugin_tests.root_module.addOptions("plugin_test_options", options);
-
         const run = b.addRunArtifact(plugin_tests);
-        const step = b.step("test-plugin", "Run the plugin host tests (loads the example and C plugins)");
+        const step = b.step("test-plugin", "Run the plugin host tests (loads the example plugin)");
         step.dependOn(&run.step);
         test_all.dependOn(&run.step);
     }

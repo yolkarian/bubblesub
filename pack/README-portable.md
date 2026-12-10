@@ -94,6 +94,7 @@ share/bubblesub/skill/   bubblesub-cli guide (SKILL.md)
 
 ## Plugins
 
-User plugins are shared libraries exporting `bubblesub_plugin_init`, loaded
-from `$XDG_CONFIG_HOME/bubblesub/scripts`. Build them against the same plugin
-ABI version as this build (`src/plugin/bubblesub_plugin.h` in the sources).
+User plugins are Lua 5.5 scripts (`*.lua`) loaded from
+`$XDG_CONFIG_HOME/bubblesub/scripts`; Lua is built into the program, nothing
+else needs to be installed. The plugin API is described in the README of the
+sources (*Plugins*).
