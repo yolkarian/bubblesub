@@ -353,19 +353,22 @@ const Snapshot = struct {
     }
 };
 
-/// What a request changed.
+/// What a request changed. The state after the request is kept, because a
+/// dry run has already put the document back when the report is written.
 const Report = struct {
     doc: diff.Changes,
     before: Snapshot,
+    after: Snapshot,
     selection_changed: bool,
     rev_before: u64,
 
     fn compare(arena: Allocator, a: *api.Api, before: Snapshot, rev_before: u64) Allocator.Error!Report {
-        const after = try a.subs.assToOwnedString(arena);
+        const after = try Snapshot.take(arena, a);
         return .{
-            .doc = try diff.compute(arena, before.text, after),
+            .doc = try diff.compute(arena, before.text, after.text),
             .before = before,
-            .selection_changed = !std.mem.eql(usize, before.selection, a.subs.selectedIndexes()),
+            .after = after,
+            .selection_changed = !std.mem.eql(usize, before.selection, after.selection),
             .rev_before = rev_before,
         };
     }
@@ -407,7 +410,7 @@ const Report = struct {
         }
         if (self.selection_changed) {
             try js.objectField("selection");
-            try json.writeIndexes(js, a.subs.selectedIndexes());
+            try json.writeIndexes(js, self.after.selection);
         }
         try js.endObject();
 
@@ -421,7 +424,11 @@ const Report = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => return,
         };
-        const events = a.subs.events();
+        const new = a.subs.parseSnapshot(arena, self.after.text) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return,
+        };
+        const events = new.events;
         const fields = json.default_event_fields;
 
         try js.objectField("diff");

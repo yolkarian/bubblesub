@@ -190,6 +190,26 @@ test "a dry run reports the changes and restores everything" {
     try testing.expectEqual(depth, f.api.undo.depth());
 }
 
+test "a dry run's diff shows the edit it did not make" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    try expectOk(try f.run(&.{ "sub-insert", "--after", "--text", "old" }, .{}));
+    const dry = try f.run(&.{ "sub-set", "-t", "1", "--text", "new" }, .{ .dry_run = true, .diff = true });
+    try expectOk(dry);
+    const entry = dry.get("diff").?.array.items[0];
+    try testing.expectEqualStrings("old", entry.object.get("before").?.object.get("text").?.string);
+    try testing.expectEqualStrings("new", entry.object.get("after").?.object.get("text").?.string);
+    try testing.expectEqualStrings("old", f.api.subs.events().get(0).text);
+
+    // An insertion shows the new line, not the one now at its index.
+    const insert = try f.run(&.{ "sub-insert", "--at", "0", "--text", "inserted" }, .{ .dry_run = true, .diff = true });
+    const inserted = insert.get("diff").?.array.items[0];
+    try testing.expectEqualStrings("inserted", inserted.object.get("after").?.object.get("text").?.string);
+    try testing.expectEqual(@as(usize, 1), f.eventCount());
+}
+
 test "a batch is one undo step and rolls back atomically" {
     var f: Fixture = undefined;
     try f.init();
