@@ -374,6 +374,10 @@ pub fn isEditable(widget: Widget) bool {
     return c.g_type_check_instance_is_a(@ptrCast(widget), c.gtk_editable_get_type()) != 0;
 }
 
+pub fn isTextView(widget: Widget) bool {
+    return c.g_type_check_instance_is_a(@ptrCast(widget), c.gtk_text_view_get_type()) != 0;
+}
+
 pub fn setEditableText(widget: Widget, text: []const u8) void {
     const z = std.heap.c_allocator.dupeSentinel(u8, text, 0) catch @panic("out of memory setting entry text");
     defer std.heap.c_allocator.free(z);

@@ -87,9 +87,16 @@ pub const GuiImpl = struct {
         if (!gtk.isVisible(widget)) return;
         _ = c.gtk_widget_grab_focus(widget);
         if (select) {
-            // `widget.selectAll()` for the editable widgets.
+            // `widget.selectAll()`: entries and spin buttons are editables,
+            // the text and note editors are text views.
             if (gtk.isEditable(widget)) {
                 c.gtk_editable_select_region(@ptrCast(widget), 0, -1);
+            } else if (gtk.isTextView(widget)) {
+                const buffer = c.gtk_text_view_get_buffer(@ptrCast(widget));
+                var start: c.GtkTextIter = undefined;
+                var end: c.GtkTextIter = undefined;
+                c.gtk_text_buffer_get_bounds(buffer, &start, &end);
+                c.gtk_text_buffer_select_range(buffer, &start, &end);
             }
         }
     }

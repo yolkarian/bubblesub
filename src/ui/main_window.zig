@@ -571,9 +571,7 @@ fn onKeyPressed(
 
 /// Whether the widget consumes plain character keys (editable or text view).
 fn isTextWidget(widget: gtk.Widget) bool {
-    if (gtk.isEditable(widget)) return true;
-    if (c.g_type_check_instance_is_a(@ptrCast(widget), c.gtk_text_view_get_type()) != 0) return true;
-    return false;
+    return gtk.isEditable(widget) or gtk.isTextView(widget);
 }
 
 const testing = std.testing;
