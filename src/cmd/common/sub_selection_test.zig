@@ -367,3 +367,40 @@ test "equal start times prefer the later line for one-above" {
     var above: SubtitlesSelection = .{ .api = &f.api, .target = "one-above" };
     try testing.expectEqualSlices(usize, &.{1}, try above.getAllIndexes(arena_state.allocator()));
 }
+
+test "note targets step through the lines with a note" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+
+    // Notes on lines 2 and 4 (indexes 1 and 3) of five.
+    try makeApi(&f, 5, &.{}, 0);
+    try f.api.subs.events().get(1).setNote("check the name");
+    try f.api.subs.events().get(3).setNote("timing?");
+
+    try expectIndexes(&f, "with-note", &.{ 1, 3 });
+    // Without a selection: the first and the last line with a note.
+    try expectIndexes(&f, "note-below", &.{1});
+    try expectIndexes(&f, "note-above", &.{3});
+
+    // From the selection; the line with a note itself is not "below" it.
+    try f.api.subs.setSelectedIndexes(&.{1});
+    try expectIndexes(&f, "note-below", &.{3});
+    try expectIndexes(&f, "note-above", &.{});
+    try f.api.subs.setSelectedIndexes(&.{ 2, 4 });
+    try expectIndexes(&f, "note-below", &.{});
+    try expectIndexes(&f, "note-above", &.{1});
+
+    // Nothing further: the GUI's hotkey is unavailable instead of clearing
+    // the selection, while listing the notes of a file without any is fine.
+    var below: SubtitlesSelection = .{ .api = &f.api, .target = "note-below" };
+    var above: SubtitlesSelection = .{ .api = &f.api, .target = "note-above" };
+    var with_note: SubtitlesSelection = .{ .api = &f.api, .target = "with-note" };
+    try testing.expect(!below.makesSense());
+    try testing.expect(above.makesSense());
+    try f.api.subs.events().get(1).setNote("");
+    try f.api.subs.events().get(3).setNote("");
+    try testing.expect(!above.makesSense());
+    try testing.expect(with_note.makesSense());
+    try expectIndexes(&f, "with-note", &.{});
+}

@@ -17,7 +17,7 @@ pub const client_commands = [_]struct { name: []const u8, usage: []const u8, hel
     .{ .name = "wait", .usage = "wait CONDITION", .help = "Block until media-ready, selection-changed, subs-changed or playback-stopped." },
     .{ .name = "help", .usage = "help [--live] [COMMAND]", .help = "Show this list or the details of one command." },
     .{ .name = "schema", .usage = "schema [--live] [COMMAND]", .help = "Print the machine-readable command description (JSON)." },
-    .{ .name = "skill", .usage = "skill", .help = "Print the agent skill (SKILL.md) for this version." },
+    .{ .name = "skill", .usage = "skill [ass-effects]", .help = "Print the agent skill (SKILL.md) for this version, or its ASS effects reference." },
     .{ .name = "version", .usage = "version", .help = "Print the client and protocol versions." },
 };
 

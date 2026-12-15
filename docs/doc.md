@@ -57,6 +57,8 @@ Context refers to the currently focused widget. <kbd>Primary</kbd> is <kbd>Ctrl<
 |<kbd>Alt+S</kbd> | global | <code><a href="#user-content-cmd-focus-widget">focus-widget</a> subtitles-grid</code> |
 |<kbd>Alt+D</kbd> | global | <code><a href="#user-content-cmd-focus-widget">focus-widget</a> text-editor -s</code> |
 |<kbd>Alt+Shift+D</kbd> | global | <code><a href="#user-content-cmd-focus-widget">focus-widget</a> note-editor -s</code> |
+|<kbd>Alt+N</kbd> | global | <code><a href="#user-content-cmd-sub-select">sub-select</a> note-below</code> |
+|<kbd>Alt+Shift+N</kbd> | global | <code><a href="#user-content-cmd-sub-select">sub-select</a> note-above</code> |
 |<kbd>Alt+C</kbd> | global | <code><a href="#user-content-cmd-focus-widget">focus-widget</a> console-input -s</code> |
 |<kbd>Alt+Shift+C</kbd> | global | <code><a href="#user-content-cmd-focus-widget">focus-widget</a> console-window</code> |
 |<kbd>Alt+X</kbd> | global | <code><a href="#user-content-cmd-sub-split">sub-split</a> -p=cf</code> |
@@ -557,7 +559,7 @@ Usage: `sub‑find pattern [-t|--target=all] [--field=text] [--regex] [--case-se
 ### <a name="cmd-sub-insert"></a>`sub‑insert`
 Inserts one empty subtitle.
 
-Usage: `sub‑insert [-o|--origin=selected] [--no-align] [--before] [--after] [--at=…] [--duration=…] [--text=…] [--style=…] [--actor=…]`
+Usage: `sub‑insert [-o|--origin=selected] [--no-align] [--before] [--after] [--at=…] [--duration=…] [--text=…] [--note=…] [--style=…] [--actor=…]`
 * `-o`, `--origin`: where to insert the subtitle
 * `--no-align`: don't realign the subtitle to video frames
 * `--before`: insert before origin
@@ -565,6 +567,7 @@ Usage: `sub‑insert [-o|--origin=selected] [--no-align] [--before] [--after] [-
 * `--at`: insert a subtitle starting at this time, in time order (ignores origin)
 * `--duration`: duration of the new subtitle (default: the subs.default_duration option)
 * `--text`: text of the new subtitle
+* `--note`: note of the new subtitle
 * `--style`: style of the new subtitle (default: the default style)
 * `--actor`: actor of the new subtitle
 

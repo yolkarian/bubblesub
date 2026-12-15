@@ -69,7 +69,9 @@ and its own `test-<module>` step, declared in `build.zig` (`mods`):
 
 `src/cli/` is not a module of the editor: it is `bubblesub-cli`, an executable
 built from `protocol` and a manifest of the commands that `src/cli/gen.zig`
-writes at build time (with `docs/skill/bubblesub-cli/SKILL.md`). On Linux it is
+writes at build time (with `docs/skill/bubblesub-cli/SKILL.md` from
+`skill_intro.md` and the commands, and `ass-effects.md` from
+`skill_ass_effects.md`, whose tag examples have to parse). On Linux it is
 static and talks to the kernel directly; on macOS the same calls go through
 libSystem (`std.posix.system`).
 A new command needs a `category` and a `kind` (see `api.Command`) and `value_type`

@@ -910,9 +910,15 @@ const App = struct {
     }
 
     fn cmdSkill(self: *App, rest: []const []const u8) !u8 {
-        if (rest.len > 0) return self.usageError("skill takes no arguments");
-        try self.out.writeAll(cli_data.skill);
-        return 0;
+        if (rest.len == 0) {
+            try self.out.writeAll(cli_data.skill);
+            return 0;
+        }
+        if (rest.len == 1 and std.mem.eql(u8, rest[0], "ass-effects")) {
+            try self.out.writeAll(cli_data.ass_effects);
+            return 0;
+        }
+        return self.usageError("usage: skill [ass-effects]");
     }
 
     fn cmdVersion(self: *App, rest: []const []const u8) !u8 {
@@ -1142,4 +1148,5 @@ test "the embedded manifest and skill match this build" {
     const manifest = try std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), cli_data.manifest, .{});
     try std.testing.expect(reference.findCommand(manifest, "sub-set") != null);
     try std.testing.expect(std.mem.startsWith(u8, cli_data.skill, "---\nname: bubblesub-cli\n"));
+    try std.testing.expect(std.mem.startsWith(u8, cli_data.ass_effects, "# ASS effects"));
 }

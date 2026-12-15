@@ -8,6 +8,10 @@
 //! may be reversed, indexes outside the file are dropped). `at=TIME` and
 //! `nearest=TIME` pick lines by time without a dialog, for scripts: the
 //! lines shown at TIME, or the line closest to it (like `ask-time`).
+//! `with-note` is every line with a note, `note-above`/`note-below` the
+//! closest line with a note above/below the selection (the last/first one
+//! without a selection): how a person steps through the lines someone
+//! left a note on.
 //!
 //! `makesSense` backs the `is_enabled` of every command taking a target, so
 //! menu items grey out exactly when the Python ones did.
@@ -69,7 +73,10 @@ pub const SubtitlesSelection = struct {
     /// instead of a traceback).
     pub fn makesSense(self: *const SubtitlesSelection) bool {
         const target = self.target;
-        if (std.mem.eql(u8, target, "all") or std.mem.eql(u8, target, "none")) return true;
+        if (std.mem.eql(u8, target, "all") or std.mem.eql(u8, target, "none") or
+            std.mem.eql(u8, target, "with-note")) return true;
+        if (std.mem.eql(u8, target, "note-above")) return self.noteAbove() != null;
+        if (std.mem.eql(u8, target, "note-below")) return self.noteBelow() != null;
 
         if (std.mem.eql(u8, target, "one-below") or
             std.mem.eql(u8, target, "one-above") or
@@ -106,6 +113,9 @@ pub const SubtitlesSelection = struct {
         if (std.mem.eql(u8, self.target, "none")) return gpa.alloc(usize, 0);
         if (std.mem.eql(u8, self.target, "one-above")) return self.oneAbove(gpa);
         if (std.mem.eql(u8, self.target, "one-below")) return self.oneBelow(gpa);
+        if (std.mem.eql(u8, self.target, "with-note")) return self.withNote(gpa);
+        if (std.mem.eql(u8, self.target, "note-above")) return single(gpa, self.noteAbove());
+        if (std.mem.eql(u8, self.target, "note-below")) return single(gpa, self.noteBelow());
         if (std.mem.eql(u8, self.target, "selected")) return self.selected(gpa);
         if (std.mem.eql(u8, self.target, "first")) return self.first(gpa);
         if (std.mem.eql(u8, self.target, "last")) return self.last(gpa);
@@ -243,6 +253,42 @@ pub const SubtitlesSelection = struct {
         return result;
     }
 
+    /// `with-note`: every line whose note is not empty.
+    fn withNote(self: *SubtitlesSelection, gpa: Allocator) Error![]usize {
+        const events = self.api.subs.events();
+        var result: std.ArrayList(usize) = .empty;
+        errdefer result.deinit(gpa);
+        for (0..events.len()) |i| {
+            if (events.get(i).note.len > 0) try result.append(gpa, i);
+        }
+        return result.toOwnedSlice(gpa);
+    }
+
+    /// `note-above`: the closest line with a note above the first selected
+    /// line; without a selection, the last line with a note.
+    fn noteAbove(self: *const SubtitlesSelection) ?usize {
+        const events = self.api.subs.events();
+        const selection = self.api.subs.selectedIndexes();
+        var i = if (selection.len > 0) selection[0] else events.len();
+        while (i > 0) {
+            i -= 1;
+            if (events.get(i).note.len > 0) return i;
+        }
+        return null;
+    }
+
+    /// `note-below`: the closest line with a note below the last selected
+    /// line; without a selection, the first line with a note.
+    fn noteBelow(self: *const SubtitlesSelection) ?usize {
+        const events = self.api.subs.events();
+        const selection = self.api.subs.selectedIndexes();
+        var i = if (selection.len > 0) selection[selection.len - 1] + 1 else 0;
+        while (i < events.len()) : (i += 1) {
+            if (events.get(i).note.len > 0) return i;
+        }
+        return null;
+    }
+
     /// `_get_ask_number`: numeric input dialog, 1-based.
     fn askNumber(self: *SubtitlesSelection, gpa: Allocator) Error![]usize {
         const count = self.api.subs.events().len();
@@ -335,6 +381,14 @@ pub const SubtitlesSelection = struct {
         };
     }
 };
+
+/// A one-line result, or an empty one.
+fn single(gpa: Allocator, index: ?usize) Allocator.Error![]usize {
+    const value = index orelse return gpa.alloc(usize, 0);
+    const result = try gpa.alloc(usize, 1);
+    result[0] = value;
+    return result;
+}
 
 /// `_filter_indexes`: drop the indexes outside `0..count`.
 fn filterIndexes(gpa: Allocator, indexes: []const i64, count: usize) Allocator.Error![]usize {

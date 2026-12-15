@@ -206,7 +206,8 @@ install -m644 /bubblesub/LICENSE.md /bubblesub/THIRD-PARTY-NOTICES.md "$OUT/"
 # launcher next to it; the agent skill goes with it.
 install -m755 /bubblesub/zig-out/bin/bubblesub-cli "$OUT/bubblesub-cli"
 mkdir -p "$OUT/share/bubblesub/skill/bubblesub-cli"
-install -m644 /bubblesub/docs/skill/bubblesub-cli/SKILL.md "$OUT/share/bubblesub/skill/bubblesub-cli/SKILL.md"
+install -m644 /bubblesub/docs/skill/bubblesub-cli/SKILL.md /bubblesub/docs/skill/bubblesub-cli/ass-effects.md \
+    "$OUT/share/bubblesub/skill/bubblesub-cli/"
 
 # ---------------------------------------------------------------- metadata
 printf '%s\n' "$version" > "$OUT/VERSION"

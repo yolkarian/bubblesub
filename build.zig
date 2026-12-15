@@ -231,12 +231,15 @@ pub fn build(b: *std.Build) void {
     const gen_run = b.addRunArtifact(gen_exe);
     const manifest_json = gen_run.addOutputFileArg("manifest.json");
     const skill_md = gen_run.addOutputFileArg("SKILL.md");
+    const effects_md = gen_run.addOutputFileArg("ass-effects.md");
     const cli_data_files = b.addWriteFiles();
     _ = cli_data_files.addCopyFile(manifest_json, "manifest.json");
     _ = cli_data_files.addCopyFile(skill_md, "SKILL.md");
+    _ = cli_data_files.addCopyFile(effects_md, "ass-effects.md");
     const cli_data_root = cli_data_files.add("cli_data.zig",
         \\pub const manifest = @embedFile("manifest.json");
         \\pub const skill = @embedFile("SKILL.md");
+        \\pub const ass_effects = @embedFile("ass-effects.md");
         \\
     );
     const cli_mod = b.createModule(.{
@@ -259,15 +262,17 @@ pub fn build(b: *std.Build) void {
     b.step("test-cli", "Run the tests of bubblesub-cli").dependOn(&run_cli_tests.step);
     test_all.dependOn(&run_cli_tests.step);
 
-    // The committed skill: `zig build skill` regenerates it, `zig build test`
-    // fails while it is stale.
-    const skill_path = "docs/skill/bubblesub-cli/SKILL.md";
+    // The committed skill and its ASS effects reference: `zig build skill`
+    // regenerates them, `zig build test` fails while they are stale.
+    const skill_dir = "docs/skill/bubblesub-cli/";
     const skill_install = b.addUpdateSourceFiles();
-    skill_install.addCopyFileToSource(skill_md, skill_path);
-    b.step("skill", "Regenerate " ++ skill_path ++ " from the commands").dependOn(&skill_install.step);
+    skill_install.addCopyFileToSource(skill_md, skill_dir ++ "SKILL.md");
+    skill_install.addCopyFileToSource(effects_md, skill_dir ++ "ass-effects.md");
+    b.step("skill", "Regenerate " ++ skill_dir ++ " from the commands").dependOn(&skill_install.step);
     const skill_check = b.addRunArtifact(gen_exe);
     skill_check.addArg("--check");
-    skill_check.addFileArg(b.path(skill_path));
+    skill_check.addFileArg(b.path(skill_dir ++ "SKILL.md"));
+    skill_check.addFileArg(b.path(skill_dir ++ "ass-effects.md"));
     test_all.dependOn(&skill_check.step);
 
     const run_cmd = b.addRunArtifact(exe);

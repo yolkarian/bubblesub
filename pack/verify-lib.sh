@@ -306,6 +306,9 @@ cli_headless_checks() {
     $cli skill > /tmp/cli-skill.md 2>&1
     check "the skill it prints is the shipped SKILL.md" \
         "cmp -s /tmp/cli-skill.md /bundle/share/bubblesub/skill/bubblesub-cli/SKILL.md"
+    $cli skill ass-effects > /tmp/cli-effects.md 2>&1
+    check "the effects reference it prints is the shipped ass-effects.md" \
+        "cmp -s /tmp/cli-effects.md /bundle/share/bubblesub/skill/bubblesub-cli/ass-effects.md"
 
     env XDG_CONFIG_HOME=/tmp/cfg-cli XDG_CACHE_HOME=/tmp/cache-cli \
         $cli start --name verify /data/demo-video.ass > /tmp/cli-start.json 2>&1

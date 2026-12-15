@@ -1,6 +1,6 @@
 ---
 name: bubblesub-cli
-description: Edit ASS subtitles with bubblesub from the shell — list and change lines, timing, styles and script info, find and replace, spell check, video frames and audio levels — in a headless session or in the bubblesub GUI a person is using. Use for .ass subtitle work when bubblesub-cli is available.
+description: Edit ASS subtitles with bubblesub from the shell — list and change lines, timing, per-line notes, styles and script info, find and replace, spell check, video frames and audio levels, typesetting and effects with ASS tags — in a headless session or in the bubblesub GUI a person is using. Use for .ass subtitle work, including subtitling a video from a transcript, when bubblesub-cli is available.
 ---
 
 # bubblesub-cli
@@ -57,8 +57,9 @@ stdout is one JSON object (text on a terminal; `--format json` forces JSON, `--p
 
 - Lines are numbered from 1, like the grid. `-t/--target` takes `3`, `1,4`, `2..5`, `all`,
   `none`, `selected`, `first`, `last`, `one-above`, `one-below`, `at=TIME` (the lines shown at
-  TIME) and `nearest=TIME` (the line closest to TIME). Editing commands default to `selected`;
-  `sub-list`, `sub-find` and `sub-replace` to `all`.
+  TIME), `nearest=TIME` (the line closest to TIME), `with-note` (every line with a note) and
+  `note-above`, `note-below` (the closest line with a note above or below the selection).
+  Editing commands default to `selected`; `sub-list`, `sub-find` and `sub-replace` to `all`.
 - Times print as integer milliseconds (`--time clock` prints `00:01:23.450`). Time arguments
   take a bare number (milliseconds), `250ms`, `1.5s`, `2m3s`, `1:23.450`, a frame `12f`, offsets
   `+500ms` or `-2f`, and anchors: `cf`, `pf`, `nf` (current, previous, next frame), `pkf`, `nkf`
@@ -102,6 +103,23 @@ anything runs.
 - `watch [subs selection playback media log session]` prints one JSON line per change;
   `wait subs-changed` blocks until the next edit.
 
+## Notes
+
+Every line has a note next to its text: the GUI shows it in the grid's Note column and in the
+note editor, players never show it (the .ass file keeps it as `{NOTE:…}` at the end of the
+line's text). Notes are where you and a person leave each other remarks on a line.
+
+- Read: `sub-list -t with-note --fields index,start,end,text,note`; search:
+  `sub-find --field note PATTERN` (`sub-replace --field note` changes them).
+- Write: `sub-set -t 12 --literal --note 'Sato or Satou?'` (`--literal` keeps braces as they
+  are); `sub-insert … --note TEXT` gives a new line its note. `\N` breaks a note like a text.
+- Remove: `sub-set -t 12 --note ''`; all of them: `sub-set -t with-note --note ''`.
+- Keep the original when translating: `sub-set -t 12 --note '{text}' --text 'Bonjour'`.
+- A person in the GUI steps through the lines with notes with Alt+N and Alt+Shift+N (Edit →
+  Select next/previous subtitle with a note) and writes the note of the selected line after
+  Alt+Shift+D (Ctrl+J and Ctrl+K go to the next and previous line, Alt+S back to the grid).
+  `wait subs-changed` or `watch subs` tells you when they changed something.
+
 ## Media
 
 - `start FILE` loads the video and audio the file refers to (`--no-media` skips them);
@@ -114,6 +132,34 @@ anything runs.
   the subtitle boundaries.
 - Headless playback is a silent clock: `seek -p T` (it plays on unless `-P`), `play-region`,
   `pause`, then `wait playback-stopped`.
+
+## Subtitling a video from scratch
+
+bubblesub does not recognize speech: a recognizer (whisper and the like) gives the text with
+rough times, and bubblesub turns it into timed subtitles.
+
+1. `start --name ep01` (an empty document), `load-video -p ep01.mkv --audio`,
+   `wait media-ready`.
+2. One line per sentence, as a batch file with one JSON array per line:
+   `["sub-insert", "--at", "61230", "--duration", "2400", "--text", "…"]`, plus
+   `"--note", "unsure: …"` where the recognizer was unsure; then `batch -f lines.batch`.
+3. Fit the times to the speech: `audio-levels --from 0 --to max --step 20 --limit 0` gives the
+   loudness every 20 ms; start each line where the loud part (rms above about -40 dBFS) under
+   it begins and end it a little after that part ends, and write the times with a batch of
+   `sub-set -t N -s START -e END`. A keyframe (`video-keyframes`) close to an end is worth
+   snapping to.
+4. Check: `sub-list --fields index,start,end,cps,text --limit 0` (above about 20 characters
+   per second reads too fast: split or shorten the line), `spell-list`, and no line starting
+   before the previous one ends.
+5. `save-as -p ep01.ass`: the file remembers the video, so `start ep01.ass` loads it again.
+
+## Effects and typesetting
+
+Signs, positions, fades, moves, karaoke and other effects are ASS override tags in the text of
+a line. `ass-effects.md` next to this file (also printed by `bubblesub-cli skill ass-effects`)
+is the reference: writing tags with the CLI, every tag, drawings, recipes and pitfalls. In
+short: `sub-set -t 7 --literal --text '{\an8\pos(960,60)}SIGN'`, `sub-tag` for position and
+rotation, and `save-screenshot --pts T -p shot.png -i` to look at the result.
 
 ## Recipes
 

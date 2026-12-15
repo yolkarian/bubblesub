@@ -6,7 +6,7 @@
 //! default duration never overlaps the neighbours. `--at` places it at a
 //! given time instead, in time order. With a video loaded the timestamps are
 //! snapped to the closest frame unless `--no-align` is given. The new line is
-//! empty unless `--text`, `--style` or `--actor` fill it in.
+//! empty unless `--text`, `--note`, `--style` or `--actor` fill it in.
 
 const std = @import("std");
 
@@ -16,7 +16,7 @@ const fmt = @import("fmt");
 const sub_util = @import("sub_util.zig");
 
 /// `sub-insert [-o|--origin=selected] [--no-align] (--before|--after|--at)
-/// [--duration] [--text] [--style] [--actor]`.
+/// [--duration] [--text] [--note] [--style] [--actor]`.
 pub const sub_insert: api.Command = .{
     .names = &.{"sub-insert"},
     .category = .edit,
@@ -66,6 +66,7 @@ pub const sub_insert: api.Command = .{
             .help = "duration of the new subtitle (default: the subs.default_duration option)",
         },
         .{ .dest = "text", .flags = &.{"--text"}, .help = "text of the new subtitle" },
+        .{ .dest = "note", .flags = &.{"--note"}, .help = "note of the new subtitle" },
         .{ .dest = "style", .flags = &.{"--style"}, .help = "style of the new subtitle (default: the default style)" },
         .{ .dest = "actor", .flags = &.{"--actor"}, .help = "actor of the new subtitle" },
     },
@@ -73,6 +74,10 @@ pub const sub_insert: api.Command = .{
     .examples = &.{
         .{ .cmdline = "sub-insert --after", .help = "an empty line after the selection, as in the GUI" },
         .{ .cmdline = "sub-insert --at 83500 --duration 2000 --text 'Hello'", .help = "a new line at 1:23.500 for two seconds" },
+        .{
+            .cmdline = "sub-insert --at 1:25.0 --duration 1.8s --text 'Goodbye' --note 'unclear: goodbye or good night?'",
+            .help = "a line with a note for whoever checks it",
+        },
     },
     .run = runInsert,
 };
@@ -112,6 +117,7 @@ fn runInsert(ctx: *api.Context) anyerror!void {
         .style_name = ctx.str("style") orelse ctx.api.subs.defaultStyleName(),
         .text = ctx.str("text") orelse "",
         .actor = ctx.str("actor") orelse "",
+        .note = ctx.str("note") orelse "",
     });
     errdefer event.destroy();
     try ctx.api.subs.events().insertDetached(plan.index, &.{event});

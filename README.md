@@ -209,10 +209,12 @@ configuration but never writes it. Sessions live in
 Unix socket and a JSON record each.
 
 [`docs/skill/bubblesub-cli/SKILL.md`](docs/skill/bubblesub-cli/SKILL.md) is
-the complete guide, written as an agent skill; `bubblesub-cli skill` prints the
-one matching the binary. On Linux the client is a static executable without
-libc, so it runs on any distribution; on macOS it links libSystem, like every
-macOS program.
+the complete guide, written as an agent skill, with
+[`ass-effects.md`](docs/skill/bubblesub-cli/ass-effects.md) next to it for
+typesetting and effects with ASS tags; `bubblesub-cli skill` and
+`bubblesub-cli skill ass-effects` print the ones matching the binary. On Linux
+the client is a static executable without libc, so it runs on any
+distribution; on macOS it links libSystem, like every macOS program.
 
 ## Documentation
 
@@ -220,8 +222,9 @@ macOS program.
 
 Please see [this file](docs/doc.md). It is generated from the built-in hotkeys
 and the command catalogue with `zig build docs` (`just docs`). The CLI guide,
-[`docs/skill/bubblesub-cli/SKILL.md`](docs/skill/bubblesub-cli/SKILL.md), is
-generated the same way with `zig build skill`.
+[`docs/skill/bubblesub-cli/`](docs/skill/bubblesub-cli/), is generated the
+same way with `zig build skill`; the build refuses an example of
+`ass-effects.md` that bubblesub's ASS tag parser rejects.
 
 #### API
 
