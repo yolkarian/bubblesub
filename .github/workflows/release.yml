@@ -67,6 +67,12 @@ jobs:
   macos:
     runs-on: macos-15
     timeout-minutes: 120
+    env:
+      # The runner has no GPU: on Apple's software OpenGL, GTK's GL renderer
+      # compiles its shaders for tens of seconds per frame, which keeps the
+      # main loop (and the SIGTERM handler) busy. The cairo renderer draws the
+      # widgets on the CPU; the video preview still renders through OpenGL.
+      GSK_RENDERER: cairo
     steps:
     - uses: actions/checkout@v7
     - name: Install dependencies
