@@ -1,7 +1,8 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: bubblesub
-Source: https://github.com/bubblesub/bubblesub
-Comment: The executable compiles in the third-party packages listed with their
+Source: https://github.com/yolkarian/bubblesub
+Comment: A fork of https://github.com/bubblesub/bubblesub, rewritten in Zig.
+ The executable compiles in the third-party packages listed with their
  licenses in /usr/share/doc/bubblesub/THIRD-PARTY-NOTICES.md.
 
 Files: *

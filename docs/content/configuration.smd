@@ -1,0 +1,58 @@
+---
+.title = "Configuration",
+.description = "Configuration files, hotkeys, menus, themes and spell checking",
+.date = .date("2026-12-19T00:00:00"),
+.layout = "page.shtml",
+---
+
+# [Files]($heading.id('files'))
+
+- `$XDG_CONFIG_HOME/bubblesub/` contains the user configuration
+  (`~/.config/bubblesub/` when the variable is unset, macOS included):
+    - `options.yaml`: general options
+    - `hotkeys.conf`: configurable user hotkeys (`Primary` is Ctrl on Linux
+      and Cmd on macOS)
+    - `menu.conf`: configurable additional user menus
+- `$XDG_CONFIG_HOME/bubblesub/scripts` contains the user
+  [plugins](/plugins/) (`*.lua`).
+- `$XDG_CACHE_HOME/bubblesub/` caches time codes and such
+  (`~/.cache/bubblesub/` when unset).
+
+A headless session started for `bubblesub-cli` reads the configuration but
+never writes it.
+
+# [Hotkeys and commands]($heading.id('hotkeys-and-commands'))
+
+[`docs/doc.md`](https://github.com/yolkarian/bubblesub/blob/master/docs/doc.md)
+lists the default hotkeys and every built-in command with its arguments. It is
+generated from the built-in hotkeys and the command catalogue with
+`zig build docs` (`just docs`), so it always matches the program. Hotkeys
+apply in a context, the widget that has the focus: `global`, `spectrogram` or
+`subtitles grid`.
+
+`bubblesub-cli help` lists the commands of the binary you run.
+
+# [Themes]($heading.id('themes'))
+
+The editor has a light and a dark theme. The default `system` theme follows
+the desktop's dark mode as it switches: on macOS, and on desktops GTK 4.20 or
+newer reads the setting from. The spectrogram keeps its black background in
+every theme.
+
+# [Spell checking]($heading.id('spell-checking'))
+
+Spell checking goes through enchant. On Linux it uses the installed hunspell
+dictionaries (the Ubuntu package depends on `hunspell-en-us`, the portable
+build bundles the `en_US` dictionary). On macOS it uses aspell (a dependency
+of Homebrew's enchant, whose English dictionaries the app bundles) for English
+and the macOS spell checker (AppleSpell) for other languages.
+
+# [Fonts and the Vim mode]($heading.id('fonts-and-the-vim-mode'))
+
+On macOS the interface uses the programming font JetBrains Maple Mono
+(JetBrains Mono with Chinese and Japanese) when it is installed, e.g. with
+`brew install --cask font-jetbrains-maple-mono`, and Menlo otherwise; the app
+bundle ships it.
+
+The Vim mode of the text editor is off by default and needs neovim 0.4 or
+newer (`brew install neovim`, `sudo apt install neovim`).

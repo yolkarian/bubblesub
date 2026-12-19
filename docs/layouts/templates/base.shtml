@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="$page.description">
+    <title id="title"><super> · bubblesub</title>
+    <link rel="icon" type="image/png" href="$site.asset('icon.png').link()">
+    <link rel="stylesheet" type="text/css" href="$site.asset('style.css').link()">
+  </head>
+  <body>
+    <header class="site-header">
+      <a class="brand" href="$site.link()">
+        <img src="$site.asset('icon.png').link()" alt="" width="32" height="32">
+        <span>bubblesub</span>
+      </a>
+      <nav class="site-nav">
+        <a href="$site.page('install').link()" class="$site.page('install').isCurrent().then('current')">Install</a>
+        <a href="$site.page('configuration').link()" class="$site.page('configuration').isCurrent().then('current')">Configuration</a>
+        <a href="$site.page('plugins').link()" class="$site.page('plugins').isCurrent().then('current')">Plugins</a>
+        <a href="$site.page('cli').link()" class="$site.page('cli').isCurrent().then('current')">bubblesub-cli</a>
+        <a href="$site.page('packaging').link()" class="$site.page('packaging').isCurrent().then('current')">Packaging</a>
+        <a href="$site.page('development').link()" class="$site.page('development').isCurrent().then('current')">Development</a>
+        <a href="$site.page('faq').link()" class="$site.page('faq').isCurrent().then('current')">FAQ</a>
+        <a href="https://github.com/yolkarian/bubblesub/blob/master/docs/doc.md">Reference</a>
+        <a href="https://github.com/yolkarian/bubblesub">GitHub</a>
+      </nav>
+    </header>
+    <main id="main">
+      <super>
+    </main>
+    <footer class="site-footer">
+      <p>
+        bubblesub is free software under the
+        <a href="https://github.com/yolkarian/bubblesub/blob/master/LICENSE.md">GPL-3.0</a>.
+        A fork of <a href="https://github.com/bubblesub/bubblesub">bubblesub/bubblesub</a>,
+        rewritten in Zig.
+        <a href="https://github.com/yolkarian/bubblesub/tree/master/docs">Edit these pages</a>.
+      </p>
+    </footer>
+  </body>
+</html>

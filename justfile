@@ -8,8 +8,9 @@
 #   just deb       # Ubuntu 24.04 .deb in dist/ (built and verified in Docker)
 #   just macos-app # macOS app bundle and disk image in dist/ (native, Homebrew)
 
-# Native builds need Zig 0.17 and the GTK/mpv/ffms2/enchant/libass dev packages
-# (see README.md); everything below runs inside the dev container instead.
+# Native builds need Zig 0.17.1 and the GTK/mpv/ffms2/enchant/libass dev
+# packages (see docs/content/install.smd); everything below runs inside the dev
+# container instead.
 zig-build:
     docker run --rm -v $(pwd):/bubblesub -w /bubblesub bubblesub-dev zig build -Doptimize=ReleaseSafe
 

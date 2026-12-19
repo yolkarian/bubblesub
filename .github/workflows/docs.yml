@@ -1,0 +1,58 @@
+name: docs
+
+# Builds the documentation site in docs/ with Zine (the version named in
+# docs/zine.ziggy) and deploys it to GitHub Pages on every push to master that
+# changes it. It can also be started by hand from the Actions tab.
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'docs/zine.ziggy'
+      - 'docs/content/**'
+      - 'docs/layouts/**'
+      - 'docs/assets/**'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time; a queued run waits for the running one instead of
+# cancelling a deployment halfway.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install Zine
+      run: |
+        version=$(sed -n 's/^\.zine_version = "\(.*\)",$/\1/p' docs/zine.ziggy)
+        test -n "$version"
+        mkdir -p "$RUNNER_TEMP/zine"
+        curl -fsSL "https://github.com/kristoff-it/zine/releases/download/v$version/x86_64-linux-musl.tar.xz" \
+          | tar -xJ -C "$RUNNER_TEMP/zine"
+        echo "$RUNNER_TEMP/zine" >> "$GITHUB_PATH"
+    - name: Build the site
+      working-directory: docs
+      run: zine release
+    - uses: actions/upload-pages-artifact@v5
+      with:
+        path: docs/public
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - id: deployment
+      uses: actions/deploy-pages@v5

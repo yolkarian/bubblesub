@@ -1,0 +1,124 @@
+---
+.title = "Packaging",
+.description = "How the bubblesub packages are built, verified and released",
+.date = .date("2026-12-19T00:00:00"),
+.layout = "page.shtml",
+---
+
+# [Releases]($heading.id('releases'))
+
+Every push to `master` runs the `release` workflow
+([`.github/workflows/release.yml`](https://github.com/yolkarian/bubblesub/blob/master/.github/workflows/release.yml)):
+the formatting check, the tests in the Docker `tests` image, the portable
+tarball and the Ubuntu package (built and verified on Ubuntu 24.04), and the
+tests, a smoke run and the app bundle on macOS 15 (Apple Silicon). When all of
+them pass and the version in `build.zig.zon` (`.version`) has no `v<version>`
+tag yet, the workflow publishes the GitHub release `v<version>` with the
+three packages and `SHA256SUMS`. Later pushes of the same version keep the
+packages as workflow artifacts only, so a new release is made by raising
+`.version`.
+
+Work happens on `dev`; `master` takes what is ready. The workflow can also be
+started by hand from the Actions tab.
+
+The scripts below build the same packages locally. Each writes to `dist/`
+(`OUT=<dir>` overrides it) and takes the version from `build.zig.zon`.
+
+# [Portable Linux build]($heading.id('portable-linux-build'))
+
+`pack/build-bundle.sh` (or `just portable`) produces
+`dist/bubblesub-<version>-linux-x86_64.tar.xz`: a self-contained x86_64 tree
+with GTK, libmpv, ffms2, libass, FFmpeg, enchant-2, the GSettings schemas, the
+Adwaita icons and DejaVu, plus a `bubblesub` launcher that points the loader
+and the module search paths at the bundled copies.
+
+The bundle is built on Ubuntu 24.04, the oldest release with GTK 4.10+, so it
+runs on any host with glibc 2.39 or newer. glibc itself, the X11/Wayland
+session, the GPU's OpenGL driver and the sound server stay on the host.
+
+The script builds the pinned build image (`pack/Dockerfile.build`, which
+downloads Zig 0.17.1; `ZIG_IMAGE=<image>` copies it from an image that already
+has it in `/opt`), compiles with `-Doptimize=ReleaseSafe`, assembles the tree,
+then unpacks the tarball and runs it on three Ubuntu 24.04 hosts that have
+none of the editor's libraries installed (`pack/Dockerfile.test`): a bare
+one, one with what an Ubuntu desktop adds (the shared-mime-info database and
+the Yaru icon theme), and one that runs a headless Wayland compositor (sway)
+in place of an X server. On each, `bubblesub-cli` starts a headless session
+with a video, edits, measures and saves through it, then edits the running
+GUI, whose grid must show the change at once. The editor starts with a
+subtitle file on a dark theme (the X hosts also on a light one) and has to
+exit 0 on `SIGTERM`; no icon may fail to load, the eight toolbar icons next to
+the video preview must all differ (a missing icon is drawn as the same
+placeholder everywhere) and take the theme's foreground colour, a right click
+must open the subtitles menu in the grid (empty or not) and the column menu on
+a header, and the video preview must show a frame, on GLX and on EGL. On the
+Wayland host the editor also has to be a native Wayland client, not an X11
+one on XWayland. Only a tarball that passes all of it is kept.
+
+The icons stay SVG and the bundle carries gdk-pixbuf's SVG loader and the MIME
+database: GTK recolours symbolic SVG icons to the widget's foreground colour
+(readable on a dark theme, sharp on a HiDPI display) and loads the SVG icons
+of a desktop's own theme (Yaru, Papirus, Breeze) with that loader.
+
+If the Docker daemon sees the checkout under another path (a remote or
+guarded daemon), set `DOCKER_PATH_MAP=<path here>:<path for the daemon>`.
+
+# [Ubuntu package]($heading.id('ubuntu-package'))
+
+`pack/build-deb.sh` (or `just deb`) builds and verifies
+`dist/bubblesub_<version>-1_amd64.deb` on Ubuntu 24.04 (Noble, `amd64`) with
+the same build image. The package links against the distribution's libraries
+(GTK 4, libmpv, ffms2, FFmpeg, enchant, libass, librsvg and GL), so it is built
+for the Ubuntu 24.04 ABI rather than as a distribution-independent Debian
+package. It installs the editor, the static `bubblesub-cli`, the desktop
+entry, hicolor application icons and the generated CLI skill, registers as a
+handler for `text/x-ssa` files and declares the runtime libraries and data
+packages it needs.
+
+The script refuses a package version whose upstream part does not match
+`build.zig.zon`. Verification runs in a clean Ubuntu 24.04 image
+(`pack/Dockerfile.test`): it checks the package metadata and ownership, lets
+`apt` install all dependencies, validates the desktop entry and icon
+installation, runs a headless `bubblesub-cli` session with video, audio,
+subtitles, spell checking and a screenshot, starts the GUI under Xvfb
+(checking the window class and icon, the toolbar icons and the running CLI
+control socket), tests the video preview, and finally purges the package and
+checks that no installed files remain.
+
+# [macOS app]($heading.id('macos-app'))
+
+`pack/macos/build-app.sh` (or `just macos-app`) builds `dist/bubblesub.app`
+and the disk image `dist/bubblesub-<version>-macos-arm64.dmg` from the
+Homebrew installation described in [Install](/install/). The bundle carries
+every library the editor loads outside the system (GTK, libmpv, ffms2,
+libass, FFmpeg, enchant…) with the load commands rewritten to point inside it,
+the GSettings schemas, the Adwaita icons, aspell's English dictionaries next to
+the AppleSpell provider, the UI font JetBrains Maple Mono (Medium and Bold of
+the release without ligatures, OFL-1.1; downloaded once into
+`~/.cache/bubblesub-pack`) and `bubblesub-cli`
+(`Contents/MacOS/bubblesub-cli`; a symlink to it on the `PATH` finds the
+bundled editor). The editor notices it runs from a bundle and points GLib, GTK
+and aspell at the bundled data.
+
+Before packing the image, `pack/macos/verify-app.sh` checks that no binary
+loads a library from outside the bundle or the system and that the
+signatures hold, then, with the Homebrew prefix, `/usr/local` and
+`/opt/local` made unreadable by `sandbox-exec`, drives a headless session on
+a generated video through the bundled `bubblesub-cli` (media, a screenshot
+with subtitles, audio levels, English and German spell checking, saving),
+starts the editor, edits it through `bubblesub-cli` and has it exit 0 on
+`SIGTERM` with a clean log.
+
+The bundle runs on the build machine's macOS release and later (Zig targets
+the host's version, Homebrew's bottles its major release; the script writes
+it to `LSMinimumSystemVersion`), on the build machine's architecture. It is
+signed ad hoc, not notarized.
+
+# [License files]($heading.id('license-files'))
+
+[`LICENSE.md`](https://github.com/yolkarian/bubblesub/blob/master/LICENSE.md)
+and
+[`THIRD-PARTY-NOTICES.md`](https://github.com/yolkarian/bubblesub/blob/master/THIRD-PARTY-NOTICES.md)
+(the third-party code compiled into the executable: Lua, z2d, zigimg,
+num.zig, zig-msgpack, zig-clap) ship with the macOS app, the portable Linux
+build and the Ubuntu package.

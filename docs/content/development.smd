@@ -1,0 +1,82 @@
+---
+.title = "Development",
+.description = "Architecture, tests and generated documentation of bubblesub",
+.date = .date("2026-12-19T00:00:00"),
+.layout = "page.shtml",
+---
+
+# [Commands]($heading.id('commands'))
+
+- Build: `zig build`
+- Run the tests: `zig build test` (or a single module: `zig build test-cmd`)
+- Regenerate the hotkeys and commands reference: `zig build docs`; the CLI
+  skill: `zig build skill` (`zig build test` fails while either is stale)
+- Format: `zig fmt build.zig src examples`
+- Run the editor under a virtual X server (Linux; on macOS it runs as is):
+
+  ```
+  Xvfb :99 -screen 0 1600x1000x24 &
+  DISPLAY=:99 ./zig-out/bin/bubblesub path/to/your.ass
+  ```
+
+The Docker `tests` target does this headlessly
+(`docker build --target tests -t bubblesub-tests -f docker/Dockerfile .` then
+`docker run --rm bubblesub-tests`): it runs the unit tests and a smoke run
+that checks the editor starts, survives four seconds and exits cleanly on
+SIGTERM.
+
+[`CONTRIBUTING.md`](https://github.com/yolkarian/bubblesub/blob/master/CONTRIBUTING.md)
+has the module layout and the conventions.
+
+# [Architecture]($heading.id('architecture'))
+
+The Zig sources mirror the packages of the Python original, one module per
+package, each with its own compilation root (`src/<module>/root.zig`) and its
+own `test-<module>` build step:
+
+| Zig module | What it does | Python counterpart |
+|:--|:--|:--|
+| `util` | signals, dispatchers, time codes, expressions, small helpers | `util.py`, `errors.py` |
+| `fmt` | ASS file model and reader/writer, WAV writer | `ass_parser`, `fmt/wav.py` |
+| `ass_tags` | ASS override-tag parser/composer | `ass_tag_parser`, `ass_util.py` |
+| `cfg` | `options.yaml`, `hotkeys.conf`, `menu.conf`, the YAML reader | `cfg/`, `data.py` |
+| `media` | ffms2 decoding, FFT/spectrogram (`num`), video band, libass rendering (`z2d`), PNG (`zigimg`) | `ffms2`, `numpy`/`pyfftw`, `ass_renderer`, `PIL` usage |
+| `spell` | enchant-2 spell checker | `spell_check/` |
+| `api` | program state: subtitles, undo, playback, GUI hooks, caches | `api/` |
+| `cmd` | every built-in command | `cmd/` |
+| `ui` | GTK 4 front-end | `ui/` (Qt5) |
+| `plugin` | Lua 5.5 plugin host (sandbox, `bubblesub` API) | `pluginbase` + `api/cmd.py` |
+| `protocol` | the CLI's wire contract: session records, error codes | — |
+| `control` | control server (Unix socket on the GLib loop), CLI runner, headless frontend | — |
+| `src/cli/` | `bubblesub-cli`, a static client, and the generated help and skill | — |
+
+The dependency direction is the Python one: `cmd` and the plugin API talk to
+`api`, the `ui` drives both and never the other way round, and everything
+below rests on `util`. For the API itself, see the doc comments in `src/api/`.
+
+# [Generated documentation]($heading.id('generated-documentation'))
+
+[`docs/doc.md`](https://github.com/yolkarian/bubblesub/blob/master/docs/doc.md),
+the default hotkeys and commands, is generated from the built-in hotkeys and
+the command catalogue with `zig build docs` (`just docs`). The CLI guide,
+[`docs/skill/bubblesub-cli/`](https://github.com/yolkarian/bubblesub/tree/master/docs/skill/bubblesub-cli),
+is generated the same way with `zig build skill`; the build refuses an
+example of `ass-effects.md` that bubblesub's ASS tag parser rejects.
+
+# [This site]($heading.id('this-site'))
+
+These pages are built with [Zine](https://zine-ssg.io) from `docs/`:
+`zine.ziggy` (the site configuration, with the Zine version it needs),
+`content/` (one SuperMD page each), `layouts/` and `assets/`. To preview them,
+install the Zine release named in `zine.ziggy` and run it from `docs/`:
+
+```
+cd docs
+zine            # development server on http://localhost:1990/bubblesub/
+zine release    # the site in docs/public/
+```
+
+The `docs` workflow
+([`.github/workflows/docs.yml`](https://github.com/yolkarian/bubblesub/blob/master/.github/workflows/docs.yml))
+builds the site on every push to `master` that changes `docs/` and deploys it
+to GitHub Pages.

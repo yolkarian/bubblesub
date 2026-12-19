@@ -1,0 +1,60 @@
+---
+.title = "Simple extensible ASS subtitle editor",
+.description = "Simple extensible ASS subtitle editor for Linux and macOS",
+.date = .date("2026-12-19T00:00:00"),
+.layout = "index.shtml",
+---
+
+bubblesub is a keyboard-driven editor for ASS subtitles. Video, audio and
+subtitles stay in sync, everything snaps to video frames, and every command
+the window offers can also be run from Lua plugins or from the shell with
+`bubblesub-cli`.
+
+This project is a fork of
+[bubblesub/bubblesub](https://github.com/bubblesub/bubblesub), the original
+Python and Qt editor, rewritten in Zig with a GTK 4 front-end. The Zig sources
+mirror the packages of the original; plugins are sandboxed Lua 5.5 scripts
+instead of Python modules. It runs on Linux and on macOS (Apple Silicon).
+
+[](<$image.siteAsset('screen.png').alt('The bubblesub window: video preview, spectrogram and subtitles grid')>)
+
+# [Features]($heading.id('features'))
+
+- **Zig - native, Lua 5.5 plugins**
+- Video preview
+- Audio preview (spectrogram)
+- Video band for quick assessment of scene boundaries
+- Audio and video are synced at all times
+- Spectrogram shows where subs start and end
+- Slow playback support (with audio pitch correction)
+- **I can sub an entire episode without ever having to touch the mouse**
+- Mouse users are not excluded and can click their way to all the commands
+- **Robust plugin API** (everything GUI is capable of can be done through the
+  API)
+- **Scriptable from the shell**: `bubblesub-cli` drives the GUI you are using
+  or a headless session, for scripts and AI agents
+- **Simple architecture** (Commands ↔ API ↔ GUI)
+- Separate control for persistent inline comments (useful for translating)
+- Newlines support in the editor
+- Everything is aligned to video frames
+- Style editor with realistic preview
+- Vim mode in the text editor (off by default, requires neovim 0.4+)
+- Light and dark themes; the default `system` theme follows the desktop's
+  dark mode as it switches (macOS, and desktops GTK 4.20+ reads it from); the
+  spectrogram keeps its black background in every theme
+- No bloat
+
+# [Documentation]($heading.id('documentation'))
+
+- [Install](/install/): the release packages for Ubuntu, any x86_64 Linux and
+  macOS, or a build from source.
+- [Configuration](/configuration/): options, hotkeys, menus, themes and spell
+  checking.
+- [Plugins](/plugins/): the Lua 5.5 plugin API.
+- [bubblesub-cli](/cli/): scripting the editor from the shell.
+- [Packaging](/packaging/): how the packages are built, verified and released.
+- [Development](/development/): the architecture, tests and generated
+  documentation.
+- [FAQ](/faq/): questions, contact and acknowledgments.
+- [Default hotkeys and commands](https://github.com/yolkarian/bubblesub/blob/master/docs/doc.md):
+  the reference generated from the built-in hotkeys and the command catalogue.

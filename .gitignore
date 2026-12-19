@@ -4,3 +4,4 @@ zig-out/
 .zig-cache/
 zig-pkg/
 dist/
+docs/public/

@@ -1,0 +1,58 @@
+---
+.title = "bubblesub-cli",
+.description = "Scripting bubblesub from the shell",
+.date = .date("2026-12-19T00:00:00"),
+.layout = "page.shtml",
+---
+
+# [Overview]($heading.id('overview'))
+
+`bubblesub-cli` runs bubblesub's commands from the shell, against the GUI a
+person is using or against a headless session without a window:
+
+```
+bubblesub-cli start ep01.ass                  # a headless session
+bubblesub-cli sub-list --limit 20             # the first lines, as JSON
+bubblesub-cli sub-set -t 3 --text 'Hello'     # one undo step, like a menu click
+bubblesub-cli save
+bubblesub-cli stop
+```
+
+Every command of the editor is a verb (`bubblesub-cli help` lists them), plus
+commands made for scripts: `sub-list`, `state`, `style-*`, `info-*`,
+`sub-find`/`sub-replace`, `spell-list`, `sub-tag`, `video-frames`,
+`audio-levels`, `render-spectrogram` and more.
+
+# [Answers and errors]($heading.id('answers-and-errors'))
+
+The answer is one JSON object with what changed (`changes`, `rev`) or what was
+asked for (`result`), and failures have stable error codes and exit statuses
+(`needs_input` when a command would have asked a question,
+`unsaved_changes`, `conflict` with `--if-rev`, …). `--dry-run`, `--if-rev`,
+`batch` (one undo step for many commands), `watch` and `wait` make it safe to
+use next to a person: the GUI shows every change at once and Ctrl+Z undoes
+it.
+
+# [Sessions]($heading.id('sessions'))
+
+The GUI accepts the CLI unless started with `--no-control`;
+`bubblesub --headless [--detach] [--name NAME] FILE` starts a session without
+a window (`bubblesub-cli start` does that for you). A headless session reads
+the configuration but never writes it. Sessions live in
+`$XDG_RUNTIME_DIR/bubblesub/` (else `/tmp/bubblesub-<uid>/`) as a private
+Unix socket and a JSON record each.
+
+On Linux the client is a static executable without libc, so it runs on any
+distribution; on macOS it links libSystem, like every macOS program. Outside
+the packages it finds the editor through the `PATH` or
+`BUBBLESUB_BIN=/path/to/bubblesub`.
+
+# [The complete guide]($heading.id('the-complete-guide'))
+
+[`SKILL.md`](https://github.com/yolkarian/bubblesub/blob/master/docs/skill/bubblesub-cli/SKILL.md)
+is the complete guide, written as an agent skill, with
+[`ass-effects.md`](https://github.com/yolkarian/bubblesub/blob/master/docs/skill/bubblesub-cli/ass-effects.md)
+next to it for typesetting and effects with ASS tags. `bubblesub-cli skill`
+and `bubblesub-cli skill ass-effects` print the ones matching the binary, and
+the packages install them (`/usr/share/bubblesub/skill/bubblesub-cli/` in the
+Ubuntu package, `share/bubblesub/skill/` in the portable build).

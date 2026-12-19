@@ -100,5 +100,5 @@ THIRD-PARTY-NOTICES.md   licenses of the code compiled into bin/bubblesub
 
 User plugins are Lua 5.5 scripts (`*.lua`) loaded from
 `$XDG_CONFIG_HOME/bubblesub/scripts`; Lua is built into the program, nothing
-else needs to be installed. The plugin API is described in the README of the
-sources (*Plugins*).
+else needs to be installed. The plugin API is described in the documentation:
+<https://yolkarian.github.io/bubblesub/plugins/>.

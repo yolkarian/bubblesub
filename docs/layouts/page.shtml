@@ -1,0 +1,14 @@
+<extend template="base.shtml">
+<title id="title" :text="$page.title"></title>
+<main id="main">
+  <div class="doc-layout">
+    <aside class="toc">
+      <p class="toc-title">On this page</p>
+      <ctx :html="$page.toc()"></ctx>
+    </aside>
+    <article class="doc">
+      <h1 :text="$page.title"></h1>
+      <ctx :html="$page.content()"></ctx>
+    </article>
+  </div>
+</main>

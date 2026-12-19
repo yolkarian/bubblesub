@@ -6,7 +6,7 @@
 //! The plugins of this port are Lua 5.5 scripts (`*.lua`) in the same
 //! directory. Each script runs in a Lua state of its own and declares its
 //! commands and menu entries while it loads, through the `bubblesub` table
-//! (see `library.zig` and the README).
+//! (see `library.zig` and `docs/content/plugins.smd`).
 //!
 //! Sandbox: the scripts get the language and its pure libraries (`string`,
 //! `table`, `math`, `utf8`, `coroutine`) and the editor API, nothing else —

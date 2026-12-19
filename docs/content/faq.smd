@@ -1,0 +1,49 @@
+---
+.title = "FAQ",
+.description = "Questions about bubblesub, contact and acknowledgments",
+.date = .date("2026-12-19T00:00:00"),
+.layout = "page.shtml",
+---
+
+# [Questions]($heading.id('questions'))
+
+**How does this relate to bubblesub/bubblesub?**
+
+This repository is a fork of
+[bubblesub/bubblesub](https://github.com/bubblesub/bubblesub), the original
+Python and Qt editor, rewritten in Zig with GTK 4. The Zig modules mirror the
+packages of the original (see [Development](/development/)); plugins are Lua
+5.5 scripts instead of Python modules.
+
+**I want to report a bug.**
+
+Please use the [GitHub issues](https://github.com/yolkarian/bubblesub/issues)
+of this repository.
+
+**I want a feature.**
+
+Chances are I'm too busy to work on features I don't personally need, so pull
+requests are strongly encouraged.
+
+**Why not Aegisub?**
+
+Because it doesn't cover my needs, it's too convoluted and its development is
+too slow.
+
+**Windows builds?**
+
+There is a Windows build of the original Python bubblesub
+[here](https://github.com/Luni-4/bubblesub/tree/windows). It is maintained by
+its developer, not here; this Zig version runs on Linux and macOS.
+
+**Versioning? Package managers?**
+
+Every version is released with an Ubuntu 24.04 package, a portable Linux
+tarball and a macOS disk image (see [Install](/install/)). There are no
+packages in distribution repositories or Homebrew yet.
+
+# [Acknowledgments]($heading.id('acknowledgments'))
+
+Thanks to all
+[contributors of the original project](https://github.com/bubblesub/bubblesub/graphs/contributors)
+for their help. The lovely logo was donated by fri. Thanks :)

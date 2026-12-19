@@ -17,5 +17,6 @@ mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/bubblesub/scripts"
 cp sub_swap.lua "${XDG_CONFIG_HOME:-$HOME/.config}/bubblesub/scripts/"
 ```
 
-The plugin API is described in the README of the repository (*Plugins*). The
+The plugin API is described in the documentation
+(<https://yolkarian.github.io/bubblesub/plugins/>, `docs/content/plugins.smd`). The
 `test-plugin` build step loads this file and runs its commands.

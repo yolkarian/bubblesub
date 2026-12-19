@@ -1,0 +1,156 @@
+---
+.title = "Install",
+.description = "Install bubblesub from a release package or build it from source",
+.date = .date("2026-12-19T00:00:00"),
+.layout = "page.shtml",
+---
+
+# [Release packages]($heading.id('release-packages'))
+
+Every version is published on the
+[releases page](https://github.com/yolkarian/bubblesub/releases) with three
+packages and a `SHA256SUMS` file:
+
+| Package | Runs on |
+|:--|:--|
+| `bubblesub_<version>-1_amd64.deb` | Ubuntu 24.04 (amd64) |
+| `bubblesub-<version>-linux-x86_64.tar.xz` | any x86_64 Linux with glibc 2.39 or newer (Ubuntu 24.04+, Debian 13+, Fedora 40+, Arch) |
+| `bubblesub-<version>-macos-arm64.dmg` | macOS 15 or newer on Apple Silicon |
+
+## [Ubuntu package]($heading.id('ubuntu-package'))
+
+```
+sudo apt install ./bubblesub_<version>-1_amd64.deb
+```
+
+`apt` installs the libraries the editor links against (GTK 4, libmpv, ffms2,
+FFmpeg, enchant, libass, librsvg and the GL libraries) together with
+`fonts-dejavu-core` and `hunspell-en-us`; `desktop-file-utils`,
+`fonts-noto-cjk` and a PulseAudio or PipeWire server are recommended. The
+package puts `bubblesub` and `bubblesub-cli` on the `PATH`, adds a desktop
+entry that opens `.ass` files, the application icons and the `bubblesub-cli`
+guide (`/usr/share/bubblesub/skill/`). `sudo apt purge bubblesub` removes all
+of it.
+
+The package is built against Ubuntu 24.04's libraries (GTK 4.14, glibc 2.39);
+on other distributions use the portable build.
+
+## [Portable Linux build]($heading.id('portable-linux-build'))
+
+A self-contained tree with GTK, libmpv, ffms2, libass, FFmpeg, enchant-2, the
+GSettings schemas, the Adwaita icons and DejaVu:
+
+```
+tar -xJf bubblesub-<version>-linux-x86_64.tar.xz
+cd bubblesub-<version>-linux-x86_64
+./bubblesub [subtitles.ass]
+```
+
+`./bubblesub` is a launcher that points the loader and the module search
+paths at the bundled copies; run it rather than `bin/bubblesub`.
+`./bubblesub-cli` is a static executable that may be copied anywhere on the
+`PATH`. What the host has to provide:
+
+- **glibc 2.39 or newer.** The C library stays on the host: its loader, NSS
+  and gconv modules are tied to the kernel and to the exact glibc build.
+- **An X11 or Wayland session and the GPU's OpenGL driver.** On a Wayland
+  desktop the editor is a native Wayland client; `GDK_BACKEND=x11 ./bubblesub`
+  runs it on XWayland instead. Without a driver, software rendering works:
+  `LIBGL_ALWAYS_SOFTWARE=1 ./bubblesub`.
+- **A PulseAudio or PipeWire sound server** for playback. Without one the
+  editor still starts and edits; only audio output is silent.
+- **Fonts for non-Latin scripts.** DejaVu is bundled; CJK, Arabic and similar
+  subtitles need the matching system fonts, which the bundle's fontconfig
+  setup finds.
+
+[`pack/README-portable.md`](https://github.com/yolkarian/bubblesub/blob/master/pack/README-portable.md),
+shipped in the tarball as `README.md`, describes the layout.
+
+## [macOS app]($heading.id('macos-app'))
+
+Open the disk image and drag `bubblesub.app` to *Applications*. The app is
+signed ad hoc, not notarized: open it the first time with right-click →
+*Open*, or run:
+
+```
+xattr -dr com.apple.quarantine /Applications/bubblesub.app
+```
+
+It runs on the macOS release it was built on (macOS 15 for the release
+packages) and later. `bubblesub-cli` is
+`bubblesub.app/Contents/MacOS/bubblesub-cli`; a symlink to it on the `PATH`
+finds the bundled editor.
+
+# [Build from source]($heading.id('build-from-source'))
+
+## [Dependencies]($heading.id('dependencies'))
+
+- [Zig](https://ziglang.org) 0.17.1
+- [GTK](https://gtk.org) 4.10 or newer
+- [libmpv](https://github.com/mpv-player/mpv)
+- [ffms2](https://github.com/FFMS/ffms2)
+- [libass](https://github.com/libass/libass)
+- `enchant-2` (spell checking)
+- `libepoxy` (OpenGL dispatch for the video preview)
+- an SVG loader for GdkPixbuf (`librsvg`) for the symbolic icons, and the
+  Adwaita icon theme where the desktop does not ship it (macOS)
+- [libyaml](https://pyyaml.org/wiki/LibYAML) (configuration files)
+- [PCRE2](https://www.pcre.org) (search and replace)
+- [libsndfile](https://libsndfile.github.io/libsndfile/) (audio samples)
+- `libswscale` from FFmpeg (resizing the subtitles burnt into screenshots and
+  the style preview)
+
+The Zig packages the build uses (zigimg, z2d, num, zig-msgpack and zig-clap,
+pinned in `build.zig.zon`) are downloaded by `zig build`.
+
+On Debian and Ubuntu, install Zig from
+[ziglang.org](https://ziglang.org/download/) and the libraries with:
+
+```
+sudo apt-get install libgtk-4-dev libmpv-dev libffms2-dev libass-dev \
+    libenchant-2-dev libepoxy-dev librsvg2-common libyaml-dev libpcre2-dev \
+    libsndfile1-dev libswscale-dev
+```
+
+On macOS (Apple Silicon), install everything with
+[Homebrew](https://brew.sh):
+
+```
+brew install zig pkgconf gtk4 adwaita-icon-theme mpv ffms2 libass enchant \
+    libepoxy librsvg libyaml pcre2 libsndfile ffmpeg
+```
+
+If the build stops at `Package 'libarchive', required by 'mpv', not found`
+(Homebrew keeps libarchive off pkg-config's path, and some of mpv's bottles
+name it without its path), add it:
+
+```
+export PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig
+```
+
+## [Build and run]($heading.id('build-and-run'))
+
+```
+git clone https://github.com/yolkarian/bubblesub
+cd bubblesub
+zig build -Doptimize=ReleaseSafe
+./zig-out/bin/bubblesub
+```
+
+`zig-out/bin/bubblesub-cli` is built next to the editor.
+
+## [Docker]($heading.id('docker'))
+
+The [Dockerfile](https://github.com/yolkarian/bubblesub/blob/master/docker/Dockerfile)
+shows the dependencies, how to install them and how to run the tests. The
+`justfile` wraps the usual commands:
+
+```
+just build   # docker images: dev, tests and the release binary
+just run     # run the editor from the release image
+just test    # run the tests in the tests image
+```
+
+The container runs at your current UID:GID, with your home directory mounted
+in `/home/user/data` and the configuration directory (`~/.config/bubblesub`)
+in `/home/user/.config/bubblesub/`.

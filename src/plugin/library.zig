@@ -541,7 +541,7 @@ fn mutableRun(L: *State, comptime what: []const u8) *Run {
 }
 
 /// `bubblesub.command{ names, help, help_extra, kind, silent, args, groups,
-/// enabled, run }`; see the README for the fields.
+/// enabled, run }`; see `docs/content/plugins.smd` for the fields.
 fn command(L_: ?*State) callconv(.c) c_int {
     const L = lua.state(L_);
     const script = scriptOf(L);

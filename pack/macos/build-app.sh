@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the macOS app bundle and its disk image from the Homebrew libraries
-# the editor links against (README.md, "macOS").
+# the editor links against (docs/content/install.smd, "Build from source").
 #
 #   pack/macos/build-app.sh [version]
 #

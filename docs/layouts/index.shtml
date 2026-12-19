@@ -1,0 +1,15 @@
+<extend template="base.shtml">
+<title id="title" :text="$page.title"></title>
+<main id="main">
+  <section class="hero">
+    <img class="hero-logo" src="$site.asset('logo.png').link()" alt="bubblesub" width="1365" height="731">
+    <p class="tagline" :text="$page.description"></p>
+    <p class="actions">
+      <a class="button" href="https://github.com/yolkarian/bubblesub/releases/latest">Download</a>
+      <a class="button secondary" href="$site.page('install').link()">Install guide</a>
+    </p>
+  </section>
+  <article class="doc home">
+    <ctx :html="$page.content()"></ctx>
+  </article>
+</main>

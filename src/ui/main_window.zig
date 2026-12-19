@@ -334,7 +334,7 @@ pub const MainWindow = struct {
 
         // `QSplitter` distributes only the *extra* space by the stretch
         // factors, so these fractions reproduce the reference layout
-        // (docs/screen.png) rather than the factors themselves. Each
+        // (docs/assets/screen.png) rather than the factors themselves. Each
         // fraction is relative to the space of its own paned: the editor
         // splitter lives inside the top half of the main splitter.
         const main_position = height * 450 / 1000;

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Entry point of the `bubblesub` image: run the editor as the invoking user
 # with the host's X11 socket and PulseAudio socket mounted in (see the
-# `run` recipe in the justfile / README).
+# `run` recipe in the justfile).
 
 USER_ID=${LOCAL_USER_ID:-9001}
 echo "Starting with UID : $USER_ID"

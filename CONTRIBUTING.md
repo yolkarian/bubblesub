@@ -5,8 +5,9 @@
     zig build -Doptimize=ReleaseSafe
     ./zig-out/bin/bubblesub
     ```
-    You need Zig 0.17 and the development packages listed in
-    [README.md](README.md) (Debian/Ubuntu packages or Homebrew on macOS).
+    You need Zig 0.17.1 and the development packages listed in the
+    [install guide](https://yolkarian.github.io/bubblesub/install/)
+    (Debian/Ubuntu packages or Homebrew on macOS).
 
 - To run via Docker:
     ```
@@ -47,6 +48,11 @@
     (`zig build docs`) rewrites `docs/doc.md` from the built-in hotkeys and the
     command catalogue; `zig build test-cmd` fails when the committed file and
     the generator disagree, so run it after adding a command or a hotkey.
+
+- The documentation site (<https://yolkarian.github.io/bubblesub/>) is built
+  with [Zine](https://zine-ssg.io) from `docs/`: `docs/content/*.smd` are the
+  pages, `docs/layouts/` and `docs/assets/` the templates and files. Run
+  `zine` in `docs/` to preview it; keep the pages in sync with the code.
 
 ## Module layout
 
@@ -122,15 +128,21 @@ Rules of thumb, the same ones the Python program followed:
   points GLib, GTK and aspell at the app bundle's data). The macOS CI job
   runs the same `zig build test` and smoke run, then builds and verifies the
   app bundle (`pack/macos/build-app.sh`).
-- Work happens on `dev`; `master` takes what is ready. CI
-  (`.github/workflows/bubblesub.yml`) runs on pushes to `master` only, or by
-  hand from the Actions tab, so run `zig build test` and `zig fmt --check`
-  locally before pushing to `dev`.
+- Work happens on `dev`; `master` takes what is ready. CI runs on pushes to
+  `master` only, or by hand from the Actions tab, so run `zig build test` and
+  `zig fmt --check` locally before pushing to `dev`.
+  `.github/workflows/release.yml` checks, tests and packages every push
+  (Linux tarball and `.deb`, macOS disk image) and publishes the release
+  `v<version>` when `.version` in `build.zig.zon` has no tag yet;
+  `.github/workflows/docs.yml` deploys the documentation site when `docs/`
+  changes.
 
 ## Plugin development
 
-Plugins are Lua 5.5 scripts; the API is described in the README
-(*Plugins*) and [`examples/plugin/sub_swap.lua`](examples/plugin/sub_swap.lua)
+Plugins are Lua 5.5 scripts; the API is described in
+[`docs/content/plugins.smd`](docs/content/plugins.smd)
+([online](https://yolkarian.github.io/bubblesub/plugins/)) and
+[`examples/plugin/sub_swap.lua`](examples/plugin/sub_swap.lua)
 is a complete one. Lua is compiled in from the pinned release
 (`build.zig.zon`), with its symbols hidden: libmpv links its own Lua on
 Linux, and the two must never bind to each other. The `io`, `os`, `package`

@@ -90,7 +90,7 @@ Recommends: desktop-file-utils, fonts-noto-cjk, pulseaudio | pipewire-pulse
 Suggests: neovim
 Section: video
 Priority: optional
-Homepage: https://github.com/bubblesub/bubblesub
+Homepage: https://yolkarian.github.io/bubblesub/
 Description: Simple extensible ASS subtitle editor
  bubblesub is a simple extensible ASS subtitle editor for Linux and macOS with
  a GTK 4 front-end, a Lua 5.5 plugin API and a static bubblesub-cli client for
