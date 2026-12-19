@@ -3,16 +3,25 @@
 # Ubuntu 24.04 is the oldest release that ships GTK 4.10+ (4.14 here), so a
 # bundle built on it runs on any distro with glibc >= 2.39.
 #
-# The Zig toolchain is copied out of the development image instead of being
-# downloaded: ziglang.org is not reachable at usable speed from every build
-# host, and the dev image already pins the same version.
-ARG ZIG_IMAGE=bubblesub-zig-dev:fresh
+# The Zig toolchain is downloaded from ziglang.org in the `zig-download`
+# stage. ZIG_IMAGE may name an image that already holds the same version in
+# /opt/zig-x86_64-linux-<version> (the development image, for example), which
+# is then copied instead.
+ARG ZIG_IMAGE=zig-download
+ARG ZIG_VERSION=0.17.1
+
+FROM ubuntu:24.04 AS zig-download
+ARG ZIG_VERSION
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl xz-utils && \
+    curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" \
+        | tar -xJ -C /opt
 
 FROM ${ZIG_IMAGE} AS zig
 
 FROM ubuntu:24.04
 
-ARG ZIG_VERSION=0.17.0
+ARG ZIG_VERSION
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -26,8 +35,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libgl1-mesa-dri libegl-mesa0 libglx-mesa0 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-COPY --from=zig /opt/zig-x86_64-linux-0.17.0 /opt/zig-x86_64-linux-0.17.0
-RUN ln -s /opt/zig-x86_64-linux-0.17.0/zig /usr/local/bin/zig && zig version
+COPY --from=zig /opt/zig-x86_64-linux-${ZIG_VERSION} /opt/zig-x86_64-linux-${ZIG_VERSION}
+RUN ln -s "/opt/zig-x86_64-linux-${ZIG_VERSION}/zig" /usr/local/bin/zig && zig version
 
 ENV GTK_A11Y=none
 ENV LIBGL_ALWAYS_SOFTWARE=1

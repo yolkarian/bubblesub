@@ -59,9 +59,13 @@ upstream_version=$binary_version
 build_image=bubblesub-portable-build:24.04
 deb_file="bubblesub_${deb_version}_amd64.deb"
 
+# ZIG_IMAGE: an image holding the pinned Zig in /opt (see Dockerfile.build);
+# unset, the build image downloads it.
+build_args=()
+[[ -n ${ZIG_IMAGE:-} ]] && build_args+=(--build-arg "ZIG_IMAGE=$ZIG_IMAGE")
+
 echo "== build image =="
-docker build -t "$build_image" \
-    --build-arg "ZIG_IMAGE=${ZIG_IMAGE:-bubblesub-zig-dev:fresh}" \
+docker build -t "$build_image" "${build_args[@]}" \
     -f "$repo/pack/Dockerfile.build" "$repo/pack"
 
 # What the containers write belongs to root, which a plain `rm` of a user

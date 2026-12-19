@@ -10,7 +10,7 @@
 
 FROM debian:trixie AS base
 
-ARG ZIG_VERSION=0.17.0
+ARG ZIG_VERSION=0.17.1
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV SYSTEM_PACKAGES="\
