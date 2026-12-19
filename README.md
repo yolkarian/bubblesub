@@ -148,6 +148,31 @@ database: GTK recolours symbolic SVG icons to the widget's foreground colour
 a desktop's own theme (Yaru, Papirus, Breeze) with that loader.
 `pack/README-portable.md` documents this and the rest of the layout.
 
+## Ubuntu package (.deb)
+
+`pack/build-deb.sh` (or `just deb`) builds and verifies
+`dist/bubblesub_<version>-1_amd64.deb` on Ubuntu 24.04 (Noble, `amd64`). The
+package is architecture-dependent and links against the distribution's
+libraries (GTK 4, libmpv, ffms2, FFmpeg, enchant, libass, librsvg and GL), so
+it is built for the Ubuntu 24.04 ABI rather than as a distribution-independent
+Debian package. It installs the editor, the static `bubblesub-cli`, the
+desktop entry, hicolor application icons and the generated CLI skill. It
+registers as a handler for `text/x-ssa` files and declares the runtime
+libraries and data packages it needs, including `fonts-dejavu-core` and
+`hunspell-en-us`; `desktop-file-utils`, `fonts-noto-cjk` and a
+PulseAudio/PipeWire server are recommended.
+
+The build is pinned to Ubuntu 24.04's GTK 4.14/glibc 2.39 ABI, and the script
+refuses a package version whose upstream part does not match
+`build.zig.zon`. Verification runs in a clean Ubuntu 24.04 image
+(`pack/Dockerfile.test`): it checks the package metadata and ownership, lets
+`apt` install all dependencies, validates the desktop entry and icon
+installation, runs a headless `bubblesub-cli` session with video, audio,
+subtitles, spell checking and a screenshot, starts the GUI under Xvfb (checking
+the window class and icon, the toolbar icons and the running CLI control
+socket), tests the video preview, and finally purges the package and checks
+that no installed files remain.
+
 ## macOS app
 
 `pack/macos/build-app.sh` (or `just macos-app`) builds `dist/bubblesub.app`
@@ -413,7 +438,7 @@ bubblesub is licensed under the terms of [LICENSE.md](LICENSE.md). The
 third-party code compiled into the executable (Lua, z2d, zigimg, num.zig,
 zig-msgpack, zig-clap) is listed with its license in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); both files ship with the
-macOS app and the portable Linux build.
+macOS app, the portable Linux build and the Ubuntu package.
 
 ## Contact
 

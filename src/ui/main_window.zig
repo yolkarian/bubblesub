@@ -93,6 +93,7 @@ pub const MainWindow = struct {
 
         const window = c.gtk_application_window_new(application);
         c.gtk_window_set_title(@ptrCast(window), "bubblesub");
+        c.gtk_window_set_icon_name(@ptrCast(window), "bubblesub");
         c.gtk_window_set_default_size(@ptrCast(window), 1600, 1000);
 
         // Panels first: the menu bar and status bar need them, and the

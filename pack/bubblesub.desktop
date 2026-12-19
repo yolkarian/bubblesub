@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=bubblesub
+GenericName=Subtitle Editor
+Comment=Simple extensible ASS subtitle editor
+Exec=bubblesub %F
+Icon=bubblesub
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=subtitle;subtitles;ASS;SSA;editor;
+MimeType=text/x-ssa;
+StartupNotify=true
+StartupWMClass=bubblesub

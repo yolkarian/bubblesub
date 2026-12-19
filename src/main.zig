@@ -272,6 +272,7 @@ fn runGtk(state: *Startup) !c_int {
     const application = c.gtk_application_new("net.marcinkurczewski.bubblesub", c.G_APPLICATION_NON_UNIQUE);
     defer c.g_object_unref(@ptrCast(application));
     c.g_set_prgname("bubblesub");
+    c.gtk_window_set_default_icon_name("bubblesub");
     if (builtin.os.tag == .macos) ui.macos.suppressEditMenuExtras();
     _ = gtk.connect(application, "startup", onStartup, state);
     _ = gtk.connect(application, "activate", onActivate, state);

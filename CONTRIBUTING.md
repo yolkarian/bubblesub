@@ -13,6 +13,8 @@
     just build
     just run
     ```
+    `just portable` builds and verifies the portable Linux tarball and
+    `just deb` builds and verifies the Ubuntu 24.04 `.deb` package.
     The container will run at your current UID:GID, with your home directory
     mounted in `/home/user/data`, and config directory (`~/.config/bubblesub`)
     mounted in `/home/user/.config/bubblesub/`.

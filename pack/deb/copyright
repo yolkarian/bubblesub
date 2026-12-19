@@ -1,0 +1,11 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: bubblesub
+Source: https://github.com/bubblesub/bubblesub
+Comment: The executable compiles in the third-party packages listed with their
+ licenses in /usr/share/doc/bubblesub/THIRD-PARTY-NOTICES.md.
+
+Files: *
+Copyright: 2017-2026 bubblesub contributors
+License: GPL-3
+ On Debian systems, the complete text of the GNU General Public License
+ version 3 can be found in "/usr/share/common-licenses/GPL-3".
