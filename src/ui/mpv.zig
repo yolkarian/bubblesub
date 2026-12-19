@@ -164,8 +164,10 @@ pub const MpvWidget = struct {
         relay.widget = self;
 
         // `locale.setlocale(locale.LC_NUMERIC, "C")`: mpv parses numbers with
-        // the C locale.
-        _ = std.c.setlocale(.NUMERIC, "C");
+        // the C locale, and `mpv_create` refuses any other. The category comes
+        // from the platform's <locale.h>: `std.c.LC` has glibc's numbers, and
+        // on macOS its `NUMERIC` is LC_COLLATE.
+        _ = c.setlocale(c.LC_NUMERIC, "C");
 
         self.handle = mpv.mpv_create();
         if (self.handle == null) return error.OutOfMemory;
