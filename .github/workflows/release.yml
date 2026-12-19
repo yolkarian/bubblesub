@@ -1,0 +1,151 @@
+name: release
+
+# Every push to master checks, tests and packages the editor for Linux and
+# macOS. A version (`.version` in build.zig.zon) without a `v<version>` tag is
+# then published as a GitHub release with the packages; later pushes of the
+# same version keep the packages as workflow artifacts only. dev and other
+# branches do not run the workflow. It can also be started by hand from the
+# Actions tab. Changes to the documentation site alone (docs.yml) skip it.
+on:
+  push:
+    branches: [master]
+    paths-ignore:
+      - 'docs/zine.ziggy'
+      - 'docs/content/**'
+      - 'docs/layouts/**'
+      - 'docs/assets/**'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  style:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install Zig
+      uses: mlugg/setup-zig@v2
+      with:
+        version: 0.17.1
+    - name: Check formatting
+      run: zig fmt --check build.zig src examples
+
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+    - name: Build the test image
+      run: docker build . --target tests -t bubblesub-tests -f docker/Dockerfile
+    - name: Run the tests and the smoke run
+      run: docker run --rm bubblesub-tests
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@v7
+    - name: Free disk space for the build and test images
+      run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
+    - name: Build and verify the portable tarball
+      run: pack/build-bundle.sh
+    - name: Build and verify the Ubuntu package
+      run: pack/build-deb.sh
+    - uses: actions/upload-artifact@v7
+      with:
+        name: bubblesub-linux-x86_64
+        path: |
+          dist/*.tar.xz
+          dist/*.deb
+        if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install dependencies
+      run: |
+        brew install pkgconf gtk4 adwaita-icon-theme mpv ffms2 libass enchant \
+            libepoxy librsvg libyaml pcre2 libsndfile ffmpeg
+    - name: Point pkg-config at keg-only libraries
+      # mpv's pkg-config file requires libarchive, which Homebrew keeps out of
+      # the default search path (keg-only: macOS has its own), so pkg-config
+      # fails on mpv without it.
+      run: echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig" >> "$GITHUB_ENV"
+    - name: Install Zig
+      uses: mlugg/setup-zig@v2
+      with:
+        version: 0.17.1
+    - name: Run the tests
+      run: zig build test --test-timeout 300s
+    - name: Build the release binary
+      run: zig build -Doptimize=ReleaseSafe
+    - name: Smoke run
+      run: BUBBLESUB_BIN=zig-out/bin/bubblesub sh docker/smoke_test.sh
+    - name: Build and verify the app bundle
+      run: pack/macos/build-app.sh
+    - uses: actions/upload-artifact@v7
+      with:
+        name: bubblesub-macos-arm64
+        path: dist/*.dmg
+        if-no-files-found: error
+
+  publish:
+    needs: [style, test, linux, macos]
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@v8
+      with:
+        path: dist
+        merge-multiple: true
+    - name: Publish the release of a new version
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        version=$(sed -n 's/^ *\.version = "\(.*\)",/\1/p' build.zig.zon | head -1)
+        tag="v$version"
+        status=0
+        git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null || status=$?
+        case $status in
+          0)
+            echo "::notice::$tag is already released; bump .version in build.zig.zon to publish a new release."
+            exit 0
+            ;;
+          2) ;;
+          *) exit "$status" ;;
+        esac
+
+        deb="bubblesub_${version}-1_amd64.deb"
+        tarball="bubblesub-${version}-linux-x86_64.tar.xz"
+        dmg="bubblesub-${version}-macos-arm64.dmg"
+        cd dist
+        for file in "$deb" "$tarball" "$dmg"; do
+          [ -f "$file" ] || { echo "::error::$file is missing"; exit 1; }
+        done
+        sha256sum "$deb" "$tarball" "$dmg" > SHA256SUMS
+
+        cat > "$RUNNER_TEMP/notes.md" <<EOF
+        | Download | For |
+        |:--|:--|
+        | \`$deb\` | Ubuntu 24.04 (amd64): \`sudo apt install ./$deb\` |
+        | \`$tarball\` | any x86_64 Linux with glibc 2.39 or newer: unpack it and run \`./bubblesub\` |
+        | \`$dmg\` | macOS on Apple Silicon; signed ad hoc, not notarized: open it the first time with right-click → Open |
+
+        \`SHA256SUMS\` lists the checksums. Installation and documentation: https://yolkarian.github.io/bubblesub/
+        EOF
+
+        gh release create "$tag" "$deb" "$tarball" "$dmg" SHA256SUMS \
+          --target "$GITHUB_SHA" \
+          --title "bubblesub $version" \
+          --notes-file "$RUNNER_TEMP/notes.md" \
+          --generate-notes
