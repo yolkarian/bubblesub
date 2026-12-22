@@ -1,6 +1,6 @@
 ---
 name: bubblesub-cli
-description: Edit ASS subtitles with bubblesub from the shell — list and change lines, timing, per-line notes, styles and script info, find and replace, spell check, video frames and audio levels, typesetting and effects with ASS tags — in a headless session or in the bubblesub GUI a person is using. Use for .ass subtitle work, including subtitling a video from a transcript, when bubblesub-cli is available.
+description: Edit ASS subtitles with bubblesub from the shell — list and change lines, timing to the speech (speech detection and pictures of the audio), per-line notes, styles and script info, find and replace, spell check, video frames, typesetting and effects with ASS tags — in a headless session or in the bubblesub GUI a person is using. Use for .ass subtitle work, including subtitling a video from a transcript, when bubblesub-cli is available.
 ---
 
 # bubblesub-cli
@@ -125,13 +125,72 @@ line's text). Notes are where you and a person leave each other remarks on a lin
 - `start FILE` loads the video and audio the file refers to (`--no-media` skips them);
   `load-video -p FILE --audio` loads them later. Loading runs in the background:
   `bubblesub-cli wait media-ready` before the media commands.
-- `media-info`, `video-frames --from T --to T` and `video-keyframes` give the frame timing;
-  `save-screenshot --pts T -p shot.png -i` saves a frame with the subtitles burned in.
-- `audio-levels --from T --to T --step 50` measures the loudness (dBFS) to find where speech
-  starts and ends; `render-spectrogram --from T --to T --lines -p spec.png` draws the audio with
-  the subtitle boundaries.
+- `media-info`, `video-frames --from T --to T`, `video-keyframes` and `video-cuts -s T -e T`
+  give frame timing and true visual shot cuts (filtering out periodic GOP keyframes);
+  `save-screenshot --pts T -p shot.png -i` saves one frame with subtitles burned in, and
+  `render-video -s T -e +1.5s -p strip.png` renders a Set-of-Mark multi-frame contact sheet
+  (with optional `--crop X,Y,W,H` native-resolution zoom onto a speaker's face/mouth).
+- `audio-speech`, `render-audio` and `sub-check-timing` find where people speak, draw it, and
+  check the lines against it (next section); `audio-levels --from T --to T --step 50` gives the
+  raw loudness (dBFS).
 - Headless playback is a silent clock: `seek -p T` (it plays on unless `-P`), `play-region`,
   `pause`, then `wait playback-stopped`.
+
+## Timing to the speech
+
+You cannot listen, so read the audio two ways and let each check the other:
+
+- **Numbers.** `audio-speech -s T -e T` (also accepts `--from`/`--to`, `-e +N` relative to `-s`)
+  lists speech (`kind: "speech"`) and unvoiced centre-dominant vocal sounds (`kind: "vocal"`, such
+  as gasps, screams and whispers). On surround and stereo tracks (`--channel auto`, default), it
+  compares centre/mid energy against the surround/side channels (`center_ratio` in dB) to keep out
+  wide-stereo BGM and ambience (`--channel mix` disables spatial filtering). Each stretch reports
+  `start`, `end`, `voiced`, `snr`, `f0_hz` (median pitch), `center_ratio`, `syllables` (estimated
+  syllable peaks), and for speech its `dips`: pauses inside continuous speech with `at`, `width_ms`
+  (short 30–60 ms dips are stop consonants; >120 ms dips are phrase/sentence pauses), `depth`,
+  `floor_snr`, `f0_before`/`f0_after`, `delta_f0_st` (pitch jump in semitones), `timbre_delta`
+  (speaker timbre shift), composite split `score`, and `peaks_before`/`peaks_after` (syllable count
+  on each side of the dip, to match line text length). Lowering `--threshold` is strictly monotone
+  and never drops previously found speech.
+- **Picture.** `render-audio -s T -e +6s --speech -p a.png`, then look at the PNG and its JSON
+  answer:
+  - **Set-of-Mark badges** (`D1, D2…` for top dips, `U1…` for unvoiced vocal bursts, `K1…` for
+    video keyframes) sit above the ruler and match the `anchors` array in JSON — pick the right
+    landmark visually by ID (`D2`, `U1`, `K1`) and read its exact millisecond timestamp from JSON
+    instead of estimating pixel coordinates.
+  - **Speech level** over the floor: blue = centre voiced, amber = unvoiced/sibilant/gasp, muted
+    grey = side/BGM, white dots = syllable peaks, dotted lines = `--threshold`.
+  - **Pitch F0 (75–450 Hz) & timbre shift**: pitch dots coloured by register (low male blue, mid
+    green, female yellow, high magenta) with red spikes along the bottom at speaker switches —
+    distinct voices separate visually by height and colour, while music notes look flat and straight.
+  - **Spectrogram** (0–5000 Hz, 1 kHz guide lines) and **numbered subtitle bars** (green start,
+    red end, marked only at panel edges).
+  - **Speech lane** (`--speech`): yellow speech (`S1, S2…`), orange vocal (`U1`), grey noise, and
+    white dip ticks scaled by split `score`. `--mark T,T` draws cyan lines on top of every panel.
+  - Move and zoom with `-s`/`-e` (default 6 s, at most 60 s; 30–60 s overview, 4–6 s for timing,
+    2–3 s to inspect a disputed split).
+- **Cross-check.** `sub-check-timing` (or `-t 10..20`) lists lines that do not fit the speech or
+  share it with a neighbour: `start_late`/`end_early` (cuts speech by more than `--tolerance`),
+  `start_early`/`end_late` (more than `--slack` of silence), `no_speech` (with `nearby_vocal`
+  listing any unvoiced vocal burst like a gasp or scream), plus `cps` and `audio_peaks` per line.
+  Shared boundaries (`start_shared`/`end_shared`) list `start_dips`/`end_dips` with full split
+  metrics (`width_ms`, `delta_f0_st`, `timbre_delta`, `score`, `peaks_before`/`peaks_after`).
+- **Final video filter (optional, after audio passes).** Once audio metrics and `render-audio`
+  have aligned the lines, run `sub-check-timing --video` (or `video-cuts -s T -e T`) to check
+  boundaries against true visual shot cuts (`end_bleeds_past_cut`, `start_crosses_cut`,
+  `start_after_cut`, `end_short_of_cut`). For any remaining ambiguous start, whisper/gasp, or
+  shot-cut boundary, call `render-video -s T -e +1.2s -p strip.png` to inspect 8 timestamped frames
+  (`F1..F8`, gold `CUT` borders, `#index` bars, and `motion_boxes` in JSON); pass `--crop X,Y,W,H`
+  to zoom onto a speaker's face/mouth at native resolution and verify the exact frame the mouth
+  opens or closes.
+
+Where audio numbers and picture disagree, render that spot zoomed with `--speech` and decide from
+the picture and anchor metrics: use `D*` anchors where width, pitch/timbre jump and syllable counts
+match the two lines; check `U*` / `nearby_vocal` for cries or whispers; check muted-grey regions
+when BGM bleeds into the track; use `--threshold 4` for quiet speech. Keep video matching as the
+final tie-breaker: never let a subtitle bleed a few frames past a shot cut into an unrelated scene,
+snap shot-bounded starts to the cut (`C*.pts`) and shot-bounded ends to `two_frames_before` when
+appropriate, and use zoomed `render-video --crop` to confirm exact mouth openings on quiet onsets.
 
 ## Subtitling a video from scratch
 
@@ -143,11 +202,10 @@ rough times, and bubblesub turns it into timed subtitles.
 2. One line per sentence, as a batch file with one JSON array per line:
    `["sub-insert", "--at", "61230", "--duration", "2400", "--text", "…"]`, plus
    `"--note", "unsure: …"` where the recognizer was unsure; then `batch -f lines.batch`.
-3. Fit the times to the speech: `audio-levels --from 0 --to max --step 20 --limit 0` gives the
-   loudness every 20 ms; start each line where the loud part (rms above about -40 dBFS) under
-   it begins and end it a little after that part ends, and write the times with a batch of
-   `sub-set -t N -s START -e END`. A keyframe (`video-keyframes`) close to an end is worth
-   snapping to.
+3. Fit the times to the speech (see Timing to the speech): `audio-speech` for the stretches,
+   `render-audio` window by window to see which stretch is which line, a batch of
+   `sub-set -t N -s START -e END`, then `sub-check-timing`. A keyframe (`video-keyframes`) close
+   to an end is worth snapping to.
 4. Check: `sub-list --fields index,start,end,cps,text --limit 0` (above about 20 characters
    per second reads too fast: split or shorten the line), `spell-list`, and no line starting
    before the previous one ends.
@@ -163,8 +221,9 @@ rotation, and `save-screenshot --pts T -p shot.png -i` to look at the result.
 
 ## Recipes
 
-- Time a line to its speech: `audio-levels --from 's12.s-500ms' --to 's12.e+500ms' --step 20`,
-  then `sub-set -t 12 -s 41230 -e 43900`.
+- Time a line to its speech: `audio-speech -s 's12.s-2s' -e 's12.e+2s'` and
+  `render-audio -s 's12.s-1s' -e 's12.e+1s' --speech -p l12.png`, then
+  `sub-set -t 12 -s 41230 -e 43900`.
 - Shift everything: `sub-shift -t all --by -1001`; move lines 10 onward so that line 10 starts
   at 1:02: `sub-shift -t 10..last --to 1:02.000`.
 - Find and replace: `sub-find --regex 'colou?r'`, `sub-replace colour color`.
@@ -306,8 +365,10 @@ the session (selection, playback, views, files), `presentation` changes the GUI 
 
 ### Rendering and export
 
-- `audio-levels [--from=av.s] [--to=av.e] [--step=100ms] [--limit=2000]` (query) — Measures the loudness of the audio over time.
-- `render-spectrogram [--from=av.s] [--to=av.e] [-p|--path=…] [--width=1000] [--height=256] [--lines]` (query) — Saves the spectrogram of an audio range as a PNG image.
+- `audio-levels [-s|--start|--from=av.s] [-e|--end|--to=av.e] [--channel=auto] [--step=100ms] [--limit=2000]` (query) — Measures the loudness of the audio over time.
+- `audio-speech [-s|--start|--from=av.s] [-e|--end|--to=av.e] [--noise] [--limit=500] [--channel=auto] [--threshold=6] [--min-gap=150ms] [--min-speech=100ms]` (query) — Finds the stretches of speech and unvoiced vocal sounds in the audio.
+- `render-audio [-s|--start|--from=av.s] [-e|--end|--to=…] [-p|--path=…] [--width=1200] [--max-freq=5000] [--speech] [--mark=…] [--channel=auto] [--threshold=6] [--min-gap=150ms] [--min-speech=100ms]` (query) — Saves a picture of a few seconds of audio as a PNG image, to time subtitles by eye.
+- `render-video [-s|--start|--from=cf] [-e|--end|--to=…] [-p|--path=…] [--frames=8] [--cols=4] [--tile-width=320] [--crop=…] [--times=…] [--no-subs] [--threshold=0.10]` (query) — Saves a tiled contact sheet of video frames as a PNG image, to check mouths and shot cuts.
 - `save-audio-sample [-s|--start=a.s] [-e|--end=a.e] [-p|--path=…]` (query) — Saves given subtitles to a WAV file.
 - `save-screenshot [--pts=cf] [-p|--path=…] [-i|--include-subs] [--width=…] [--height=…]` (query) — Makes a screenshot of given video frame.
 
@@ -317,7 +378,9 @@ the session (selection, playback, views, files), `presentation` changes the GUI 
 - `media-info` (query) — Lists the loaded video and audio streams with their properties.
 - `state` (query) — Reports the session, the file, the selection, playback and media at a glance.
 - `style-list` (query) — Lists the styles with all their properties.
+- `sub-check-timing [-t|--target=all] [--tolerance=150ms] [--slack=1000ms] [--all] [--video] [--limit=200] [--channel=auto] [--threshold=6] [--min-gap=150ms] [--min-speech=100ms]` (query) — Checks the times of subtitles against the speech in the audio.
 - `sub-list [-t|--target=all] [--limit=200] [--offset=0] [--fields=…]` (query) — Lists subtitles with their times, style and text.
+- `video-cuts [-s|--start|--from=0] [-e|--end|--to=…] [--threshold=0.10]` (query) — Finds visual shot cuts in the loaded video.
 
 ### GUI layout
 

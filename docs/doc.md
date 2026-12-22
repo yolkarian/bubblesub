@@ -125,11 +125,12 @@ Context refers to the currently focused widget. <kbd>Primary</kbd> is <kbd>Ctrl<
 
 # Default commands
 ### <a name="cmd-audio-levels"></a>`audio‑levels`
-Measures the loudness of the audio over time. Each step reports the RMS and the peak level in dBFS (0 is full scale, -100 is silence); speech stands out from the quiet between lines.
+Measures the loudness of the audio over time. Each step reports the RMS and the peak level in dBFS (0 is full scale, -100 is silence) of the centre channel of a surround track (or mid/mix depending on --channel).
 
-Usage: `audio‑levels [--from=av.s] [--to=av.e] [--step=100ms] [--limit=2000]`
-* `--from`: start of the range (default: the start of the audio view)
-* `--to`: end of the range (default: the end of the audio view)
+Usage: `audio‑levels [-s|--start|--from=av.s] [-e|--end|--to=av.e] [--channel=auto] [--step=100ms] [--limit=2000]`
+* `-s`, `--start`, `--from`: start of the range (default: the start of the audio view)
+* `-e`, `--end`, `--to`: end of the range, +N relative to start (default: the end of the audio view)
+* `--channel`: channels to read: auto (centre/mid with spatial BGM rejection), center (centre only, no spatial gate), or mix (mean of all channels) (can be `auto`, `center`, `mix`)
 * `--step`: length of one measurement
 * `--limit`: most measurements in the answer (0: no limit)
 
@@ -160,6 +161,19 @@ Usage: `audio‑set‑view [-s|--start=…] [-e|--end=…] [--no-align]`
 * `-s`, `--start`: new start of the viewport
 * `-e`, `--end`: new end of the viewport
 * `--no-align`: don't realign viewport to video frames
+
+### <a name="cmd-audio-speech"></a>`audio‑speech`
+Finds the stretches of speech and unvoiced vocal sounds in the audio. Speech is where the speech band (300-3400 Hz) rises --threshold dB over the noise floor of the surrounding seconds, rises and falls like syllables or holds a voiced sound, is voiced enough and (on surround or stereo tracks with --channel auto) is not buried in side/BGM channels. Unvoiced centre-dominant vocal bursts (gasps, screams, whispers) are listed as kind "vocal". Each stretch reports voiced fraction, snr, level, median pitch (f0_hz), centre dominance (center_ratio dB), spectral centroid, estimated syllables and, for speech, its dips (width_ms, depth, floor_snr, f0_before/f0_after, delta_f0_st, timbre_delta, composite split score and peaks_before/peaks_after). Lowering --threshold is strictly monotone (never drops previously found speech). render-audio draws the same frames with matching anchor IDs.
+
+Usage: `audio‑speech [-s|--start|--from=av.s] [-e|--end|--to=av.e] [--noise] [--limit=500] [--channel=auto] [--threshold=6] [--min-gap=150ms] [--min-speech=100ms]`
+* `-s`, `--start`, `--from`: start of the range (default: the start of the audio view)
+* `-e`, `--end`, `--to`: end of the range, +N relative to start (default: the end of the audio view)
+* `--noise`: also list unvoiced non-vocal noise stretches
+* `--limit`: most stretches in the answer (0: no limit)
+* `--channel`: channels to read: auto (centre/mid with spatial BGM rejection), center (centre only, no spatial gate), or mix (mean of all channels) (can be `auto`, `center`, `mix`)
+* `--threshold`: dB above the noise floor where speech starts (lower finds quieter speech)
+* `--min-gap`: shorter pauses join the speech around them
+* `--min-speech`: shorter stretches are left out
 
 ### <a name="cmd-audio-zoom-view"></a>`audio‑zoom‑view`
 Aliases: `spectrogram-zoom-view`
@@ -296,16 +310,36 @@ Redoes last edit operation.
 ### <a name="cmd-reload-cmds"></a>`reload‑cmds`
 Rescans filesystem for commands.
 
-### <a name="cmd-render-spectrogram"></a>`render‑spectrogram`
-Saves the spectrogram of an audio range as a PNG image. Time runs left to right, low frequencies are at the bottom and louder is brighter, like the audio panel. --lines marks where subtitles start (green) and end (red).
+### <a name="cmd-render-audio"></a>`render‑audio`
+Saves a picture of a few seconds of audio as a PNG image, to time subtitles by eye. Top to bottom: Set-of-Mark anchor badges (when --speech or video keyframes exist) and a labelled time ruler; speech level over the noise floor (0 at middle, 48 dB at edges, blue = centre voiced, amber = unvoiced/sibilant/gasp, muted grey = side/BGM, white dots = syllable peaks, dotted lines = --threshold); pitch F0 (log 75-450 Hz, colour-coded by pitch band) with red timbre-shift spikes at speaker switches; spectrogram up to 60 dB over each frequency's floor with 1 kHz lines; subtitles as numbered bars with green/red edge ticks; and with --speech, detected stretches (yellow speech, orange unvoiced vocal, grey noise) with score-scaled white dip ticks linked to D1/D2/U1 badges whose exact timestamps and metrics are in the JSON anchors array. --mark draws cyan lines on top of every panel. Move and zoom with -s/--start and -e/--end (default 6 s, up to 60 s).
 
-Usage: `render‑spectrogram [--from=av.s] [--to=av.e] [-p|--path=…] [--width=1000] [--height=256] [--lines]`
-* `--from`: start of the range (default: the start of the audio view)
-* `--to`: end of the range (default: the end of the audio view)
+Usage: `render‑audio [-s|--start|--from=av.s] [-e|--end|--to=…] [-p|--path=…] [--width=1200] [--max-freq=5000] [--speech] [--mark=…] [--channel=auto] [--threshold=6] [--min-gap=150ms] [--min-speech=100ms]`
+* `-s`, `--start`, `--from`: start of the picture (default: the start of the audio view)
+* `-e`, `--end`, `--to`: end of the picture, +N relative to --start (default: 6 s after --start)
 * `-p`, `--path`: PNG file to write
 * `--width`: image width in pixels
-* `--height`: image height in pixels
-* `--lines`: mark the starts and ends of the subtitles
+* `--max-freq`: highest frequency of the spectrogram in Hz (the harmonics of a voice are below 4000)
+* `--speech`: draw detected speech/vocal stretches, dip ticks and Set-of-Mark anchor badges
+* `--mark`: times to mark with a cyan line on top of every panel (bare numbers are milliseconds)
+* `--channel`: channels to read: auto (centre/mid with spatial BGM rejection), center (centre only, no spatial gate), or mix (mean of all channels) (can be `auto`, `center`, `mix`)
+* `--threshold`: dB above the noise floor where speech starts (lower finds quieter speech)
+* `--min-gap`: shorter pauses join the speech around them
+* `--min-speech`: shorter stretches are left out
+
+### <a name="cmd-render-video"></a>`render‑video`
+Saves a tiled contact sheet of video frames as a PNG image, to check mouths and shot cuts. Packs 2 to 24 timestamped video frames into a single PNG with Set-of-Mark tile labels (F1, F2…) for Vision LLMs to verify on-screen mouth openings, speaker changes and shot cuts as a final timing filter. Tiles crossing a detected visual shot cut are outlined in gold with a CUT badge; active subtitles appear as numbered bars along the bottom (green start, red end). Use --crop X,Y,W,H (normalized 0..1) to zoom into a speaker's face or mouth at native video sharpness; full-frame renders report motion_boxes (top localized intra-shot motion regions) and per-tile local_motion in JSON.
+
+Usage: `render‑video [-s|--start|--from=cf] [-e|--end|--to=…] [-p|--path=…] [--frames=8] [--cols=4] [--tile-width=320] [--crop=…] [--times=…] [--no-subs] [--threshold=0.10]`
+* `-s`, `--start`, `--from`: start of the contact sheet (default: current frame)
+* `-e`, `--end`, `--to`: end of the contact sheet, +N relative to --start (default: 1.5 s after --start)
+* `-p`, `--path`: PNG file to write
+* `--frames`: number of tiles to draw (2..24, default: 8)
+* `--cols`: tiles per row (1..8, default: 4)
+* `--tile-width`: width of each tile in pixels (160..640, default: 320)
+* `--crop`: normalized 0..1 rectangle to zoom into at native resolution (e.g. a face/mouth)
+* `--times`: explicit comma-separated timestamps to inspect instead of evenly spacing -s..-e
+* `--no-subs`: omit active subtitle bars from the tiles
+* `--threshold`: minimum normalized pixel difference in 0.02..0.60 for shot-cut highlights
 
 ### <a name="cmd-reopen"></a>`reopen`
 Aliases: `reload`
@@ -523,6 +557,21 @@ Usage: `style‑set name [--font=…] [--size=…] [--bold=…] [--italic=…] [
 * `--margin-vertical`: vertical margin in pixels
 * `--encoding`: font encoding (1: default)
 
+### <a name="cmd-sub-check-timing"></a>`sub‑check‑timing`
+Checks the times of subtitles against the speech in the audio. Compares every line with the speech audio-speech finds under it. Issues: no_speech (nothing voiced under the line; nearby_vocal lists unvoiced vocal bursts such as gasps or screams), start_late and end_early (the line cuts off speech by more than --tolerance), start_early and end_late (the line shows more than --slack before or after the speech). A boundary inside speech that runs on into a neighbouring line is not judged (start_shared, end_shared); start_dips and end_dips list the rich dips within a second of it (width_ms, delta_f0_st, timbre_delta, score, peaks_before/peaks_after) to tell sentence or speaker breaks apart from short consonant closures. Each listed line also reports cps (characters per second) and audio_peaks (estimated syllables under the line). With --video, also checks boundaries against visual shot cuts of the loaded video (end_bleeds_past_cut, start_crosses_cut, start_after_cut, end_short_of_cut) as a final video filter. uncovered lists speech of 500 ms or more under no line. Comment lines are skipped.
+
+Usage: `sub‑check‑timing [-t|--target=all] [--tolerance=150ms] [--slack=1000ms] [--all] [--video] [--limit=200] [--channel=auto] [--threshold=6] [--min-gap=150ms] [--min-speech=100ms]`
+* `-t`, `--target`: subtitles to check
+* `--tolerance`: speech a line may cut off
+* `--slack`: silence a line may show before or after its speech
+* `--all`: also list the lines without issues or shared boundaries
+* `--video`: also check subtitle boundaries against visual shot cuts of the loaded video
+* `--limit`: most lines in the answer (0: no limit)
+* `--channel`: channels to read: auto (centre/mid with spatial BGM rejection), center (centre only, no spatial gate), or mix (mean of all channels) (can be `auto`, `center`, `mix`)
+* `--threshold`: dB above the noise floor where speech starts (lower finds quieter speech)
+* `--min-gap`: shorter pauses join the speech around them
+* `--min-speech`: shorter stretches are left out
+
 ### <a name="cmd-sub-clone"></a>`sub‑clone`
 Aliases: `sub-duplicate`
 
@@ -738,6 +787,14 @@ Unloads currently loaded audio file.
 
 ### <a name="cmd-unload-video"></a>`unload‑video`
 Unloads currently loaded video file.
+
+### <a name="cmd-video-cuts"></a>`video‑cuts`
+Finds visual shot cuts in the loaded video. Scans downscaled video frames and finds abrupt shot changes while ignoring periodic GOP keyframes and camera pans. Each cut reports pts (the first frame of the new shot), prev_pts, two_frames_before (standard pre-cut subtitle out-point), frame index and difference score. Results are cached on the video stream for the session so later sub-check-timing --video and render-video calls reuse them immediately.
+
+Usage: `video‑cuts [-s|--start|--from=0] [-e|--end|--to=…] [--threshold=0.10]`
+* `-s`, `--start`, `--from`: start of the range (default: 0)
+* `-e`, `--end`, `--to`: end of the range, +N relative to --start (default: end of the video)
+* `--threshold`: minimum normalized pixel difference in 0.02..0.60 for a shot cut (default: 0.10)
 
 ### <a name="cmd-video-frames"></a>`video‑frames`
 Lists the frames of the current video with their times. Frame numbers count from 0, like the frame expressions (12f) of the time arguments.
