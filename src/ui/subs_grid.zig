@@ -231,7 +231,7 @@ pub const SubsGrid = struct {
         _ = gtk.connect(self.widget, "destroy", onGridWidgetDestroyed, self);
 
         try self.setupSubsMenu();
-        self.scrollToRow(0);
+        self.scrollToRow(0, true);
         return self;
     }
 
@@ -664,7 +664,9 @@ pub const SubsGrid = struct {
         _ = c.gtk_selection_model_set_selection(@ptrCast(self.selection), bitset, every_row);
 
         if (indexes.len > 0) {
-            self.scrollToRow(indexes[0]);
+            // Scroll to the selected row without pulling keyboard focus away
+            // from the widget the person (or another CLI user) is working in.
+            self.scrollToRow(indexes[0], false);
             c.gtk_widget_queue_draw(self.view);
         }
     }
@@ -680,10 +682,16 @@ pub const SubsGrid = struct {
         self.app.api.subs.setSelectedIndexes(rows) catch {};
     }
 
-    fn scrollToRow(self: *SubsGrid, index: usize) void {
+    fn scrollToRow(self: *SubsGrid, index: usize, focus: bool) void {
         if (self.adapter.len() == 0) return;
         const row = @min(index, self.adapter.len() - 1);
-        c.gtk_column_view_scroll_to(@ptrCast(self.view), @intCast(row), null, c.GTK_LIST_SCROLL_FOCUS, null);
+        c.gtk_column_view_scroll_to(
+            @ptrCast(self.view),
+            @intCast(row),
+            null,
+            if (focus) c.GTK_LIST_SCROLL_FOCUS else c.GTK_LIST_SCROLL_NONE,
+            null,
+        );
     }
 
     /// `_sync_api_selection_to_video`: a single selected subtitle moves the
@@ -1091,7 +1099,7 @@ fn onApiSelectionChanged(ctx: *SubsGrid, _: api.SelectionChange) void {
 
 fn onSubsLoaded(ctx: *SubsGrid) void {
     ctx.redrawAll();
-    ctx.scrollToRow(0);
+    ctx.scrollToRow(0, true);
     ctx.syncApiSelectionToGrid();
 }
 

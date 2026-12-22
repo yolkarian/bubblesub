@@ -186,14 +186,16 @@ pub const AudioStream = struct {
     pub fn centerChannel(self: *Self) AudioStreamUnavailable!?u32 {
         const props = try self.properties();
         if (props.channel_count < 3 or props.channel_layout & front_center == 0) return null;
-        return @popCount(props.channel_layout & (front_center - 1));
+        const index: u32 = @intCast(@popCount(props.channel_layout & (front_center - 1)));
+        return if (index < props.channel_count) index else null;
     }
 
     /// The LFE (subwoofer) channel index of a surround layout, if present.
     pub fn lfeChannel(self: *Self) AudioStreamUnavailable!?u32 {
         const props = try self.properties();
         if (props.channel_count < 3 or props.channel_layout & low_frequency == 0) return null;
-        return @popCount(props.channel_layout & (low_frequency - 1));
+        const index: u32 = @intCast(@popCount(props.channel_layout & (low_frequency - 1)));
+        return if (index < props.channel_count) index else null;
     }
 
     pub fn bitsPerSample(self: *Self) AudioStreamUnavailable!u32 {

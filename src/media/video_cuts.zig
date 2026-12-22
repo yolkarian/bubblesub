@@ -46,8 +46,10 @@ pub const CropRect = struct {
     pub fn clamped(self: CropRect) CropRect {
         const x = std.math.clamp(self.x, 0.0, 0.99);
         const y = std.math.clamp(self.y, 0.0, 0.99);
-        const w = std.math.clamp(self.w, 0.01, 1.0 - x);
-        const h = std.math.clamp(self.h, 0.01, 1.0 - y);
+        // `1.0 - 0.99` rounds just below `0.01` in f32, and `clamp` asserts
+        // `lower <= upper`: keep the upper bound >= the 0.01 minimum.
+        const w = std.math.clamp(self.w, 0.01, @max(0.01, 1.0 - x));
+        const h = std.math.clamp(self.h, 0.01, @max(0.01, 1.0 - y));
         return .{ .x = x, .y = y, .w = w, .h = h };
     }
 };
@@ -359,8 +361,17 @@ pub fn cropAndResizeRgb(
     const dst_wf: f32 = @floatFromInt(dst_w);
     const dst_hf: f32 = @floatFromInt(dst_h);
     const scale = @min(dst_wf / sw_f, dst_hf / sh_f);
-    const out_w: u32 = @max(1, @min(dst_w, @as(u32, @intFromFloat(@round(sw_f * scale)))));
-    const out_h: u32 = @max(1, @min(dst_h, @as(u32, @intFromFloat(@round(sh_f * scale)))));
+    // Guard against NaN/inf from extreme inputs before converting to u32.
+    const raw_ow = sw_f * scale;
+    const raw_oh = sh_f * scale;
+    const out_w: u32 = if (std.math.isFinite(raw_ow) and raw_ow >= 1.0)
+        @min(dst_w, @as(u32, @intFromFloat(@round(@min(raw_ow, dst_wf)))))
+    else
+        1;
+    const out_h: u32 = if (std.math.isFinite(raw_oh) and raw_oh >= 1.0)
+        @min(dst_h, @as(u32, @intFromFloat(@round(@min(raw_oh, dst_hf)))))
+    else
+        1;
     const ox = (dst_w - out_w) / 2;
     const oy = (dst_h - out_h) / 2;
 
@@ -527,4 +538,12 @@ test "cropAndResizeRgb extracts target quadrant without stretching" {
     try testing.expectEqual(@as(u8, 10), dst[mid + 0]);
     try testing.expectEqual(@as(u8, 240), dst[mid + 1]);
     try testing.expectEqual(@as(u8, 20), dst[mid + 2]);
+}
+
+test "CropRect.clamped handles extreme corners without trapping" {
+    const corner: CropRect = .{ .x = 0.999, .y = 0.995, .w = 0.9, .h = 0.9 };
+    const c = corner.clamped();
+    try testing.expect(c.x <= 0.99 and c.y <= 0.99);
+    try testing.expect(c.w >= 0.01 and c.h >= 0.01);
+    try testing.expect(c.x + c.w <= 1.001 and c.y + c.h <= 1.001);
 }

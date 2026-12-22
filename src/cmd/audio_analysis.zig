@@ -388,8 +388,8 @@ pub const Analysis = struct {
 
 /// Analyses `from ..< to` and the seconds around it the noise floor needs.
 pub fn analyze(ctx: *api.Context, mono: *Mono, from: i64, to: i64) anyerror!Analysis {
-    const begin = @max(from - context_ms, try mono.stream.minTime());
-    const finish = @min(to + context_ms, try mono.stream.maxTime());
+    const begin = @max(from -| context_ms, try mono.stream.minTime());
+    const finish = @min(to +| context_ms, try mono.stream.maxTime());
     if (finish <= begin) return .{ .begin = begin, .frames = &.{}, .spatial = mono.spatial };
     const count: usize = @intCast(@divTrunc(finish - begin, speech.hop_ms));
 
@@ -774,16 +774,16 @@ fn runCheckTiming(ctx: *api.Context) anyerror!void {
     var peak_times: []const i64 = &.{};
     var cuts: []const video_cuts_mod.Cut = &.{};
     if (checked.items.len > 0) {
-        const analysis = try analyze(ctx, &mono, from - 1000, to + 1000);
+        const analysis = try analyze(ctx, &mono, from -| 1000, to +| 1000);
         const segments = try speech.detect(ctx.arena, analysis.frames, options);
         const over = try speech.levelOverFloor(ctx.arena, analysis.frames);
         const peaks = try speech.syllablePeaks(ctx.arena, over, options.threshold);
-        stretches = try stretchesFrom(ctx, analysis, segments, over, peaks, from - 1000, to + 1000);
+        stretches = try stretchesFrom(ctx, analysis, segments, over, peaks, from -| 1000, to +| 1000);
         const times = try ctx.arena.alloc(i64, peaks.len);
         for (times, peaks) |*slot, p| slot.* = analysis.time(p);
         peak_times = times;
         if (video_stream) |vs| {
-            cuts = try vs.detectShotCuts(ctx.arena, from - 1000, to + 1000, .{});
+            cuts = try vs.detectShotCuts(ctx.arena, from -| 1000, to +| 1000, .{});
         }
     }
 

@@ -177,7 +177,11 @@ fn runRenderVideo(ctx: *api.Context) anyerror!void {
     const min_mad = try parseThreshold(ctx);
     const crop = try parseCrop(ctx);
     const tile_w: u32 = @intCast(try intInRange(ctx, "tile_width", "--tile-width", 160, 640));
-    const raw_tile_h: u32 = @max(64, @as(u32, @intFromFloat(@round(@as(f64, @floatFromInt(tile_w)) * @as(f64, @floatFromInt(src_h)) / @as(f64, @floatFromInt(src_w))))));
+    const raw_tile_h_f = @round(@as(f64, @floatFromInt(tile_w)) * @as(f64, @floatFromInt(src_h)) / @as(f64, @floatFromInt(src_w)));
+    const raw_tile_h: u32 = if (std.math.isFinite(raw_tile_h_f) and raw_tile_h_f >= 64.0)
+        @min(3840, @as(u32, @intFromFloat(@min(raw_tile_h_f, 3840.0))))
+    else
+        64;
     const tile_h: u32 = (raw_tile_h + 1) & ~@as(u32, 1);
 
     const explicit_times = try parseTimes(ctx);
@@ -199,8 +203,8 @@ fn runRenderVideo(ctx: *api.Context) anyerror!void {
         }
     } else {
         const from = try sub_util.ptsValue(ctx, "start", null, false) orelse 0;
-        const to = try sub_util.ptsValue(ctx, "end", from, false) orelse from + default_span_ms;
-        const span = to - from;
+        const to = try sub_util.ptsValue(ctx, "end", from, false) orelse from +| default_span_ms;
+        const span = to -| from;
         if (span < min_span_ms) return ctx.fail("the contact sheet needs at least {d} ms: {d} ms to {d} ms", .{ min_span_ms, from, to });
         if (span > max_span_ms) return ctx.fail("one contact sheet covers at most {d} s, asked for {d} ms", .{ max_span_ms / 1000, span });
         const count: usize = @intCast(try intInRange(ctx, "frames", "--frames", 2, 24));
@@ -319,7 +323,7 @@ fn runRenderVideo(ctx: *api.Context) anyerror!void {
         // Collect active subtitles covering this frame's PTS.
         var active: std.ArrayList(usize) = .empty;
         const step_half: i64 = if (n_tiles > 1)
-            @max(42, @divTrunc(@as(i64, @intCast(@abs(win_end - win_start))), @as(i64, @intCast(n_tiles - 1)) * 2))
+            @max(42, @divTrunc(win_end -| win_start, @as(i64, @intCast(n_tiles - 1)) * 2))
         else
             80;
         for (events, 0..) |ev, ev_idx| {
@@ -498,7 +502,8 @@ fn parseCrop(ctx: *api.Context) anyerror!?video_cuts_mod.CropRect {
     if (vals[2] <= 0.01 or vals[3] <= 0.01) {
         return ctx.fail("argument --crop: W and H must be greater than 0.01", .{});
     }
-    return .{ .x = vals[0], .y = vals[1], .w = vals[2], .h = vals[3] };
+    const rect: video_cuts_mod.CropRect = .{ .x = vals[0], .y = vals[1], .w = vals[2], .h = vals[3] };
+    return rect.clamped();
 }
 
 fn parseTimes(ctx: *api.Context) anyerror![]i64 {

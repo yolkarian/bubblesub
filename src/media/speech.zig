@@ -183,8 +183,10 @@ pub const Analyzer = struct {
     mel_weights: []f32,
 
     pub fn init(gpa: Allocator, sample_rate: u32) Error!Analyzer {
+        if (sample_rate == 0) return error.InvalidLength;
         const rate: f64 = @floatFromInt(sample_rate);
-        const size = std.math.ceilPowerOfTwo(usize, @max(64, sample_rate * window_ms / 1000)) catch
+        const window_samples: usize = @as(usize, sample_rate) * window_ms / 1000;
+        const size = std.math.ceilPowerOfTwo(usize, @max(64, window_samples)) catch
             return error.InvalidLength;
         const bin_hz = rate / @as(f64, @floatFromInt(size));
         const last_bin = size / 2;
@@ -534,8 +536,9 @@ pub fn detect(gpa: Allocator, frames: []const Frame, options: Options) Allocator
     }
     const peaks = try syllablePeaks(temp, over, options.threshold);
 
-    const min_gap: usize = @intCast(@divTrunc(options.min_gap_ms + hop_ms - 1, hop_ms));
-    const min_speech: usize = @intCast(@divTrunc(options.min_speech_ms + hop_ms - 1, hop_ms));
+    const max_frames: i64 = @intCast(count);
+    const min_gap: usize = @intCast(@min(max_frames, @divTrunc(@max(0, options.min_gap_ms) +| (hop_ms - 1), hop_ms)));
+    const min_speech: usize = @intCast(@min(max_frames, @divTrunc(@max(0, options.min_speech_ms) +| (hop_ms - 1), hop_ms)));
 
     // Candidate frames (hysteresis loudness + syllabic modulation/voicing + spatial edge gate).
     const cand = try temp.alloc(bool, count);
@@ -711,6 +714,7 @@ pub fn syllablePeaks(gpa: Allocator, over: []const f32, threshold: f32) Allocato
 pub fn timbreNovelty(gpa: Allocator, frames: []const Frame, over: []const f32) Allocator.Error![]f32 {
     const count = frames.len;
     const out = try gpa.alloc(f32, count);
+    errdefer gpa.free(out);
     @memset(out, 0);
     if (count < 8) return out;
     var scratch: std.heap.ArenaAllocator = .init(gpa);

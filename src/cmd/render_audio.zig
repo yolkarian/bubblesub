@@ -145,8 +145,8 @@ fn runRender(ctx: *api.Context) anyerror!void {
     const stream = try analysis.readyAudio(ctx);
     const mode = try analysis.channelMode(ctx);
     const from = try sub_util.ptsValue(ctx, "start", null, false) orelse 0;
-    const to = try sub_util.ptsValue(ctx, "end", from, false) orelse from + default_span_ms;
-    const span = to - from;
+    const to = try sub_util.ptsValue(ctx, "end", from, false) orelse from +| default_span_ms;
+    const span = to -| from;
     if (span < min_span_ms) return ctx.fail("the picture needs at least {d} ms: {d} ms to {d} ms", .{ min_span_ms, from, to });
     if (span > max_span_ms) return ctx.fail(
         "one picture covers at most {d} s, asked for {d} ms: draw it window by window (-s T -e +6s)",
@@ -557,8 +557,9 @@ fn markTimes(ctx: *api.Context) anyerror![]const i64 {
 /// Grid lines across `panels`: faint at the unlabelled ticks, brighter at
 /// the labelled ones.
 fn drawGrid(canvas: Canvas, mapping: Mapping, ticks: Ticks, panels: []const Panel) void {
+    const end_tick = mapping.from +| mapping.span;
     var tick = ceilMultiple(mapping.from, ticks.minor);
-    while (tick <= mapping.from + mapping.span) : (tick += ticks.minor) {
+    while (tick <= end_tick) : (tick +|= ticks.minor) {
         const x = mapping.x(tick);
         const alpha: u16 = if (@mod(tick, ticks.major) == 0) 90 else 36;
         for (panels) |panel| canvas.blendColumn(x, panel.top, panel.top + panel.height, .{ 255, 255, 255 }, alpha);
@@ -680,7 +681,7 @@ fn drawPitch(
 ) void {
     const log_min = std.math.log2(pitch_plot_min_hz);
     const log_span = std.math.log2(pitch_plot_max_hz) - log_min;
-    const usable_h: f64 = @floatFromInt(panel.height - 8);
+    const usable_h: f64 = @floatFromInt(panel.height -| 8);
 
     // Horizontal pitch guide lines at 100, 200, 300, 400 Hz.
     for ([_]struct { hz: f64, label: []const u8 }{
@@ -755,9 +756,9 @@ fn drawSpectrogram(ctx: *api.Context, mono: *analysis.Mono, canvas: Canvas, from
     const width = canvas.width;
     const half_window = spectrogram.window_size / 2;
     const first = mono.sampleAt(from);
-    const per_px = @as(f64, @floatFromInt(mono.sampleAt(from + span) - first)) / @as(f64, @floatFromInt(width));
+    const per_px = @as(f64, @floatFromInt(mono.sampleAt(from +| span) -| first)) / @as(f64, @floatFromInt(width));
     const samples = try ctx.arena.alloc(f32, @as(usize, @intFromFloat(@ceil(per_px * @as(f64, @floatFromInt(width))))) + 2 * half_window + 2);
-    try mono.read(first - @as(i64, half_window), samples);
+    try mono.read(first -| @as(i64, half_window), samples);
 
     var workspace = spectrogram.Workspace.init(ctx.api.gpa) catch |err|
         return ctx.fail("cannot analyse the audio: {s}", .{@errorName(err)});
@@ -861,9 +862,9 @@ fn ceilMultiple(value: i64, step: i64) i64 {
 
 fn drawRuler(arena: std.mem.Allocator, canvas: Canvas, mapping: Mapping, ticks: Ticks, top: u32) std.mem.Allocator.Error![]TickMark {
     var major_list: std.ArrayList(TickMark) = .empty;
-    const to = mapping.from + mapping.span;
+    const to = mapping.from +| mapping.span;
     var tick = ceilMultiple(mapping.from, ticks.minor);
-    while (tick <= to) : (tick += ticks.minor) {
+    while (tick <= to) : (tick +|= ticks.minor) {
         const x = mapping.x(tick);
         if (@mod(tick, ticks.major) != 0) {
             canvas.fill(x, top + ruler_height - 5, 1, 5, text_color);
