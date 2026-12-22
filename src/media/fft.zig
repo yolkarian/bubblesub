@@ -103,6 +103,104 @@ pub const Transform = struct {
     }
 };
 
+/// A real-input transform of a power-of-two length that allocates only in
+/// [`init`]: the `n` real samples are transformed as `n/2` complex ones
+/// (even samples real, odd ones imaginary) by an iterative radix-2 FFT, and
+/// the `n/2 + 1` bins split out of the result. Made for analyses that run
+/// every 10 ms over a whole episode (`speech`), where [`Transform`] spends
+/// most of its time allocating a new spectrum per run.
+pub const PowerOfTwo = struct {
+    gpa: Allocator,
+    n: usize,
+    input: []f32,
+    /// The `n/2` complex values being transformed.
+    work: []Complex,
+    /// `n/2 + 1` bins.
+    out: []Complex,
+    /// `exp(-2πik / (n/2))` for the butterflies, `k < n/4`.
+    roots: []Complex,
+    /// `exp(-2πik / n)` for the split, `k ≤ n/2`.
+    split: []Complex,
+    /// Bit-reversed position of every complex input.
+    reversed: []u32,
+
+    pub fn init(gpa: Allocator, n: usize) Error!PowerOfTwo {
+        if (n < 4 or !std.math.isPowerOfTwo(n)) return error.InvalidLength;
+        const m = n / 2;
+        const input = try gpa.alloc(f32, n);
+        errdefer gpa.free(input);
+        @memset(input, 0);
+        const work = try gpa.alloc(Complex, m);
+        errdefer gpa.free(work);
+        const out = try gpa.alloc(Complex, m + 1);
+        errdefer gpa.free(out);
+        const roots = try gpa.alloc(Complex, m / 2);
+        errdefer gpa.free(roots);
+        for (roots, 0..) |*root, k| root.* = unitRoot(k, m);
+        const split = try gpa.alloc(Complex, m + 1);
+        errdefer gpa.free(split);
+        for (split, 0..) |*root, k| root.* = unitRoot(k, n);
+        const reversed = try gpa.alloc(u32, m);
+        const bits: u5 = @intCast(std.math.log2_int(usize, m));
+        for (reversed, 0..) |*slot, i| slot.* = @bitReverse(@as(u32, @intCast(i))) >> @intCast(32 - @as(u6, bits));
+        return .{ .gpa = gpa, .n = n, .input = input, .work = work, .out = out, .roots = roots, .split = split, .reversed = reversed };
+    }
+
+    pub fn deinit(self: *PowerOfTwo) void {
+        self.gpa.free(self.input);
+        self.gpa.free(self.work);
+        self.gpa.free(self.out);
+        self.gpa.free(self.roots);
+        self.gpa.free(self.split);
+        self.gpa.free(self.reversed);
+        self.* = undefined;
+    }
+
+    /// The `n` real samples [`execute`] transforms.
+    pub fn inputSamples(self: *PowerOfTwo) []f32 {
+        return self.input;
+    }
+
+    /// The `n/2 + 1` bins of the last [`execute`], like `numpy.fft.rfft`.
+    pub fn bins(self: *const PowerOfTwo) []const Complex {
+        return self.out;
+    }
+
+    pub fn execute(self: *PowerOfTwo) void {
+        const m = self.n / 2;
+        for (self.reversed, 0..) |target, i| self.work[target] = .{ .re = self.input[2 * i], .im = self.input[2 * i + 1] };
+        var size: usize = 2;
+        while (size <= m) : (size *= 2) {
+            const half = size / 2;
+            const stride = m / size;
+            var start: usize = 0;
+            while (start < m) : (start += size) {
+                for (0..half) |k| {
+                    const w = self.roots[k * stride];
+                    const a = self.work[start + k];
+                    const c = self.work[start + k + half];
+                    const b: Complex = .{ .re = c.re * w.re - c.im * w.im, .im = c.re * w.im + c.im * w.re };
+                    self.work[start + k] = .{ .re = a.re + b.re, .im = a.im + b.im };
+                    self.work[start + k + half] = .{ .re = a.re - b.re, .im = a.im - b.im };
+                }
+            }
+        }
+        // X[k] = (Z[k] + conj Z[m-k]) / 2 + e^(-2πik/n) · (Z[k] - conj Z[m-k]) / 2i
+        for (self.out, self.split, 0..) |*bin, w, k| {
+            const z = self.work[k % m];
+            const mirror = self.work[(m - k) % m];
+            const even: Complex = .{ .re = (z.re + mirror.re) / 2, .im = (z.im - mirror.im) / 2 };
+            const odd: Complex = .{ .re = (z.im + mirror.im) / 2, .im = (mirror.re - z.re) / 2 };
+            bin.* = .{ .re = even.re + w.re * odd.re - w.im * odd.im, .im = even.im + w.re * odd.im + w.im * odd.re };
+        }
+    }
+};
+
+fn unitRoot(k: usize, n: usize) Complex {
+    const angle = -2.0 * std.math.pi * @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(n));
+    return .{ .re = @floatCast(@cos(angle)), .im = @floatCast(@sin(angle)) };
+}
+
 /// `numpy.linspace(start, stop, count)` — the x-coordinate generator the audio
 /// preview uses to map pixels to PTS. `count == 1` yields `start`, like numpy.
 ///
@@ -299,6 +397,27 @@ test "transforms can be created and executed on several threads" {
         try testing.expectEqual(bin, got.bin);
         try testing.expectApproxEqAbs(@as(f64, n) / 2.0, got.magnitude, 1e-2);
     }
+}
+
+test "the power-of-two transform matches the dft definition" {
+    const gpa = testing.allocator;
+    var prng = std.Random.DefaultPrng.init(7);
+    for ([_]usize{ 4, 8, 64, 2048 }) |n| {
+        var transform = try PowerOfTwo.init(gpa, n);
+        defer transform.deinit();
+        for (transform.inputSamples()) |*sample| sample.* = prng.random().float(f32) * 2 - 1;
+        transform.execute();
+
+        const expected = try naiveR2C(gpa, transform.inputSamples());
+        defer gpa.free(expected);
+        try testing.expectEqual(binCount(n), transform.bins().len);
+        const tolerance = 1e-5 * @as(f32, @floatFromInt(n));
+        for (expected, transform.bins()) |want, got| {
+            try testing.expectApproxEqAbs(want.re, got.re, tolerance);
+            try testing.expectApproxEqAbs(want.im, got.im, tolerance);
+        }
+    }
+    try testing.expectError(error.InvalidLength, PowerOfTwo.init(gpa, 12));
 }
 
 test "linspace matches numpy" {

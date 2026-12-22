@@ -125,6 +125,13 @@ pub const VideoStream = struct {
     failed: bool = false,
     message: ?[]u8 = null,
 
+    /// Cached result of the widest shot-cut scan run in this session so
+    /// subsequent `sub-check-timing --video` and `render-video` calls are free.
+    cut_cache_from: i64 = 0,
+    cut_cache_to: i64 = 0,
+    cut_cache_min_mad: f32 = 0,
+    cut_cache: []media.video_cuts.Cut = &.{},
+
     /// `AssRenderer` for subtitles burnt into screenshots (`_ass_renderer`),
     /// created on first use.
     renderer: ?media.AssRenderer = null,
@@ -193,6 +200,7 @@ pub const VideoStream = struct {
     pub fn release(self: *Self) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         if (self.source) |source| source.deinit(self.gpa);
+        if (self.cut_cache.len > 0) self.gpa.free(self.cut_cache);
         if (self.renderer) |*renderer| renderer.deinit();
         if (self.message) |message| self.gpa.free(message);
         self.loaded.deinit(self.gpa);
@@ -360,6 +368,109 @@ pub const VideoStream = struct {
             return error.BadFrame;
         };
         try video.getFrameRgb(@intCast(frame_idx), out_width, out_height, out);
+    }
+
+    /// Detects visual shot cuts in `[from, to]` (milliseconds) by scanning
+    /// downscaled `48×27` RGB frames sequentially. Reuses the cached wider
+    /// scan when `[from, to]` is already covered at the same `min_mad`.
+    pub fn detectShotCuts(
+        self: *Self,
+        allocator: Allocator,
+        from: i64,
+        to: i64,
+        options: media.video_cuts.Options,
+    ) ![]media.video_cuts.Cut {
+        if (to <= from) return allocator.alloc(media.video_cuts.Cut, 0);
+
+        // Fast path: cached wider scan covers `[from, to]`.
+        self.mutex.lockUncancelable(self.ctx.io);
+        const cache_hit = self.cut_cache_to > self.cut_cache_from and
+            from >= self.cut_cache_from and
+            to <= self.cut_cache_to and
+            @abs(self.cut_cache_min_mad - options.min_mad) < 1e-4;
+        if (cache_hit) {
+            var filtered: std.ArrayList(media.video_cuts.Cut) = .empty;
+            errdefer filtered.deinit(allocator);
+            for (self.cut_cache) |cut| {
+                if (cut.pts >= from and cut.pts <= to) try filtered.append(allocator, cut);
+            }
+            self.mutex.unlock(self.ctx.io);
+            return filtered.toOwnedSlice(allocator);
+        }
+        self.mutex.unlock(self.ctx.io);
+
+        const source = try self.getSource();
+        if (source.pts.len < 2 or source.video == null) {
+            return allocator.alloc(media.video_cuts.Cut, 0);
+        }
+
+        // Pad scan by ~8 frames (~400 ms) on both sides so the local median
+        // background is accurate right at the window edges.
+        const pad_ms: i64 = 400;
+        const first_i64 = try self.frameIdxFromPts(@floatFromInt(from - pad_ms));
+        const last_i64 = try self.frameIdxFromPts(@floatFromInt(to + pad_ms));
+        const first_idx: usize = @intCast(@max(0, first_i64));
+        const last_idx: usize = @min(source.pts.len - 1, @as(usize, @intCast(@max(0, last_i64))));
+        if (last_idx <= first_idx) return allocator.alloc(media.video_cuts.Cut, 0);
+
+        const n_trans = last_idx - first_idx;
+        const mads = try allocator.alloc(f32, n_trans);
+        defer allocator.free(mads);
+
+        const tw = media.video_cuts.thumb_width;
+        const th = media.video_cuts.thumb_height;
+        const buf_len = @as(usize, tw) * th * 3;
+        var buf_a: [buf_len]u8 = undefined;
+        var buf_b: [buf_len]u8 = undefined;
+
+        {
+            self.sampler_mutex.lockUncancelable(self.ctx.io);
+            defer self.sampler_mutex.unlock(self.ctx.io);
+            const video = &(source.video.?);
+            try video.getFrameRgb(first_idx, tw, th, &buf_a);
+            var prev: []u8 = &buf_a;
+            var curr: []u8 = &buf_b;
+            for (0..n_trans) |i| {
+                const frame_idx = first_idx + i + 1;
+                video.getFrameRgb(frame_idx, tw, th, curr) catch {
+                    mads[i] = 0;
+                    continue;
+                };
+                mads[i] = media.video_cuts.frameMad(prev, curr);
+                const tmp = prev;
+                prev = curr;
+                curr = tmp;
+            }
+        }
+
+        const raw_cuts = try media.video_cuts.detectFromMads(allocator, mads, first_idx, source.pts, options);
+        defer allocator.free(raw_cuts);
+
+        var out: std.ArrayList(media.video_cuts.Cut) = .empty;
+        errdefer out.deinit(allocator);
+        for (raw_cuts) |cut| {
+            if (cut.pts >= from and cut.pts <= to) try out.append(allocator, cut);
+        }
+        const result = try out.toOwnedSlice(allocator);
+
+        // Cache when this scan is at least as wide as the cached one (or at a
+        // new threshold), so a small `render-video` call never evicts a wide
+        // `video-cuts` scan.
+        self.mutex.lockUncancelable(self.ctx.io);
+        defer self.mutex.unlock(self.ctx.io);
+        const cur_span = self.cut_cache_to - self.cut_cache_from;
+        const new_span = to - from;
+        if (new_span >= cur_span or @abs(self.cut_cache_min_mad - options.min_mad) >= 1e-4) {
+            if (self.gpa.dupe(media.video_cuts.Cut, result)) |duped| {
+                if (self.cut_cache.len > 0) self.gpa.free(self.cut_cache);
+                self.cut_cache = duped;
+                self.cut_cache_from = from;
+                self.cut_cache_to = to;
+                self.cut_cache_min_mad = options.min_mad;
+            } else |_| {}
+        }
+
+        return result;
     }
 
     /// The output size `screenshot` picks from the optional `width`/`height`,

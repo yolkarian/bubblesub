@@ -12,6 +12,7 @@
 //! | `ffms` | `ffms2` usage in `api/audio_stream.py`, `api/video_stream.py` |
 //! | `fft` | `numpy.fft` / `pyfftw` (`num.fft` here) |
 //! | `spectrogram` | `ui/audio/audio_preview.py` (`SpectrumWorker`) |
+//! | `speech` | — (speech detection for `audio-speech` and `sub-check-timing`) |
 //! | `video_band` | `ui/audio/video_preview.py` (`VideoBandWorker`) |
 //! | `ass_render` | `ref/ass_renderer` (libass, `z2d`, libswscale) |
 //! | `png` | `PIL.Image.save` for screenshots (`zigimg`) |
@@ -21,7 +22,9 @@ const std = @import("std");
 pub const ffms = @import("ffms.zig");
 pub const fft = @import("fft.zig");
 pub const spectrogram = @import("spectrogram.zig");
+pub const speech = @import("speech.zig");
 pub const video_band = @import("video_band.zig");
+pub const video_cuts = @import("video_cuts.zig");
 pub const ass_render = @import("ass_render.zig");
 pub const png = @import("png.zig");
 
@@ -37,7 +40,9 @@ test {
     _ = @import("ffms.zig");
     _ = @import("fft.zig");
     _ = @import("spectrogram.zig");
+    _ = @import("speech.zig");
     _ = @import("video_band.zig");
+    _ = @import("video_cuts.zig");
     _ = @import("ass_render.zig");
     _ = @import("png.zig");
     _ = @import("ffms_test.zig");

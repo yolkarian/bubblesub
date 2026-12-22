@@ -44,11 +44,17 @@ pub const Properties = struct {
     min_time: i64,
     max_time: i64,
     channel_count: u32,
+    /// FFmpeg's channel mask (`AV_CH_*` bits); 0 when unknown.
+    channel_layout: u64,
     bits_per_sample: u32,
     sample_count: i64,
     sample_rate: u32,
     sample_format: media.SampleFormat,
 };
+
+/// `AV_CH_FRONT_CENTER` and `AV_CH_LOW_FREQUENCY`.
+const front_center: u64 = 0x4;
+const low_frequency: u64 = 0x8;
 
 /// The stream's audio source plus the properties read from it.
 pub const Source = struct {
@@ -171,6 +177,23 @@ pub const AudioStream = struct {
 
     pub fn channelCount(self: *Self) AudioStreamUnavailable!u32 {
         return (try self.properties()).channel_count;
+    }
+
+    /// The channel that carries the dialogue of a surround mix: the front
+    /// centre of a layout with at least three channels (5.1, 7.1, …), `null`
+    /// for mono, stereo and unknown layouts. Its index is the number of
+    /// layout bits below it, FFmpeg's channel order.
+    pub fn centerChannel(self: *Self) AudioStreamUnavailable!?u32 {
+        const props = try self.properties();
+        if (props.channel_count < 3 or props.channel_layout & front_center == 0) return null;
+        return @popCount(props.channel_layout & (front_center - 1));
+    }
+
+    /// The LFE (subwoofer) channel index of a surround layout, if present.
+    pub fn lfeChannel(self: *Self) AudioStreamUnavailable!?u32 {
+        const props = try self.properties();
+        if (props.channel_count < 3 or props.channel_layout & low_frequency == 0) return null;
+        return @popCount(props.channel_layout & (low_frequency - 1));
     }
 
     pub fn bitsPerSample(self: *Self) AudioStreamUnavailable!u32 {
@@ -418,6 +441,7 @@ pub const AudioStream = struct {
                 .min_time = audio_source.minTime(),
                 .max_time = audio_source.maxTime(),
                 .channel_count = audio_source.channel_count,
+                .channel_layout = audio_source.channel_layout,
                 .bits_per_sample = audio_source.bits_per_sample,
                 .sample_count = audio_source.sample_count,
                 .sample_rate = audio_source.sample_rate,

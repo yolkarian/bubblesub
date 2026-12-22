@@ -438,8 +438,7 @@ test "toMono averages channels and normalizes like python" {
 }
 
 test "toMono reads samples from an unaligned buffer" {
-    // `render-spectrogram` decodes into a byte buffer from an arena, which
-    // can start at any address.
+    // A byte buffer from an arena can start at any address.
     var bytes: [1 + 2 * @sizeOf(f64)]u8 align(8) = undefined;
     const values = [_]f64{ 0.5, -0.25 };
     @memcpy(bytes[1..], std.mem.sliceAsBytes(&values));

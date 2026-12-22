@@ -825,6 +825,9 @@ pub const AudioSource = struct {
     io: Io,
     sample_rate: u32,
     channel_count: u16,
+    /// FFmpeg's channel mask (`AV_CH_*` bits, in channel order); 0 when the
+    /// file does not say.
+    channel_layout: u64,
     bits_per_sample: u16,
     sample_count: i64,
     sample_format: SampleFormat,
@@ -875,6 +878,7 @@ pub const AudioSource = struct {
             .io = io,
             .sample_rate = @intCast(@max(props.SampleRate, 0)),
             .channel_count = @intCast(@max(props.Channels, 0)),
+            .channel_layout = @bitCast(props.ChannelLayout),
             .bits_per_sample = @intCast(@max(props.BitsPerSample, 0)),
             .sample_count = props.NumSamples,
             .sample_format = sample_format,

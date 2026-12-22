@@ -43,6 +43,7 @@ const module_names = [_][]const u8{
     "reload_cmds",    "save_audio_sample",  "save_screenshot", "search",            "seek",
     "set_palette",    "set_playback_speed", "set_volume",      "show_view",         "show_widget",
     "spellcheck",     "styles_manager",     "undo",            "video_pan",         "video_zoom",
+    "render_audio",   "render_video",
 };
 
 test "every command has a single-sentence help text without padding" {

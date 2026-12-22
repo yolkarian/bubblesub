@@ -82,6 +82,8 @@ pub const sub_tag = @import("sub_tag.zig");
 pub const option = @import("option.zig");
 pub const video_info = @import("video_info.zig");
 pub const audio_analysis = @import("audio_analysis.zig");
+pub const render_audio = @import("render_audio.zig");
+pub const render_video = @import("render_video.zig");
 pub const misc_util = @import("misc_util.zig");
 pub const search_regex = @import("search_regex.zig");
 pub const doc = @import("doc.zig");
@@ -122,6 +124,8 @@ const misc_commands = audio_scroll_view.commands ++
     option.commands ++
     video_info.commands ++
     audio_analysis.commands ++
+    render_audio.commands ++
+    render_video.commands ++
     quit.commands ++
     reload_cmds.commands ++
     save_audio_sample.commands ++

@@ -9,6 +9,7 @@ const Io = std.Io;
 const api = @import("api");
 const cfg = @import("cfg");
 const fmt = @import("fmt");
+const media = @import("media");
 const util = @import("util");
 
 const cmd = @import("root.zig");
@@ -999,6 +1000,134 @@ test "save-screenshot writes a PNG file" {
     try testing.expectEqual(@as(u32, 24), std.mem.readInt(u32, bytes[20..24], .big));
 }
 
+test "audio-levels, audio-speech, sub-check-timing and render-audio run end to end" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmpDirPath(tmp.dir);
+    defer testing.allocator.free(dir);
+
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+
+    const sample = try copySample(tmp.dir);
+    defer testing.allocator.free(sample);
+
+    // Unavailable before audio is loaded.
+    try h.runFailing("audio-speech -s 0ms -e +1s");
+    try h.runFailingFmt("render-audio -s 0ms -e +1s -p {s}/none.png", .{dir});
+    try h.runFailing("sub-check-timing");
+
+    try h.runFmt("load-video -p {s} --audio", .{sample});
+    const video = h.f.api.video.currentStream() catch unreachable;
+    const audio = h.f.api.audio.currentStream() catch unreachable;
+    try waitLoaded(&h, video);
+    try waitLoaded(&h, audio);
+
+    try h.run("sub-insert --at 100ms --duration 700ms --text Hello");
+
+    // Both -s/-e (+N relative) and --from/--to work across audio commands.
+    try h.run("audio-levels -s 0ms -e +500ms --step 50ms --channel mix");
+    try h.run("audio-levels --from 0ms --to +500ms --step 50ms --channel auto");
+    try h.run("audio-speech -s 0ms -e +1s --channel auto --noise");
+    try h.run("audio-speech --from 0ms --to +1s --channel center --threshold 4");
+    try h.run("sub-check-timing --all --channel auto");
+
+    // Validation errors on bad arguments.
+    try testing.expectError(error.BadInvocation, h.f.api.cmd.runCmdlineSync("audio-speech -s 0ms -e +1s --channel invalid"));
+    try h.runFailingFmt("render-audio -s 0ms -e +50ms -p {s}/short.png", .{dir});
+    try h.runFailingFmt("render-audio -s 0ms -e +61s -p {s}/long.png", .{dir});
+
+    const png_path = try std.fs.path.join(testing.allocator, &.{ dir, "audio.png" });
+    defer testing.allocator.free(png_path);
+    try h.runFmt("render-audio -s 0ms -e +1s --width 600 --speech --mark 500 -p {s}", .{png_path});
+    {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, h.lastLogLine(), .{});
+        defer parsed.deinit();
+    }
+
+    const bytes = try tmp.dir.readFileAlloc(testing.io, "audio.png", testing.allocator, .limited(1 << 22));
+    defer testing.allocator.free(bytes);
+    const img = try media.png.decode(testing.allocator, bytes);
+    defer img.deinit(testing.allocator);
+    try testing.expectEqual(@as(u32, 600), img.width);
+    try testing.expect(img.height > 400);
+
+    // Regression check: cyan --mark line at 500 ms (x = 300) stays visible
+    // even at the bottom speech lane (drawn after stretches, never buried).
+    const mark_x: usize = 300;
+    const bottom_y: usize = img.height - 6;
+    const off = (bottom_y * img.width + mark_x) * img.channels;
+    try testing.expectEqual(@as(u8, 0), img.pixels[off]);
+    try testing.expectEqual(@as(u8, 240), img.pixels[off + 1]);
+    try testing.expectEqual(@as(u8, 240), img.pixels[off + 2]);
+
+    // Regression test for duplicate `"kind"` JSON key when a window contains an
+    // unvoiced centre-dominant vocal burst (`U1` anchor): 2 s stereo WAV with
+    // identical L=R noise burst (high mid/side center_ratio, unvoiced).
+    const vocal_wav = try writeStereoVocalWav(tmp.dir, dir);
+    defer testing.allocator.free(vocal_wav);
+    try h.runFmt("load-audio -p {s}", .{vocal_wav});
+    const vocal_audio = h.f.api.audio.currentStream() catch unreachable;
+    try waitLoaded(&h, vocal_audio);
+    const vocal_png = try std.fs.path.join(testing.allocator, &.{ dir, "vocal.png" });
+    defer testing.allocator.free(vocal_png);
+    try h.runFmt("render-audio -s 0ms -e +2s --width 600 --speech -p {s}", .{vocal_png});
+    const parsed_vocal = try std.json.parseFromSlice(std.json.Value, testing.allocator, h.lastLogLine(), .{});
+    defer parsed_vocal.deinit();
+    const anchors = parsed_vocal.value.object.get("anchors").?.array.items;
+    var saw_vocal_anchor = false;
+    for (anchors) |item| {
+        if (std.mem.eql(u8, item.object.get("kind").?.string, "vocal")) saw_vocal_anchor = true;
+    }
+    try testing.expect(saw_vocal_anchor);
+}
+
+/// Writes a 2 s 16 kHz stereo 16-bit WAV with quiet background and a loud
+/// centre-panned (L == R) unvoiced vocal-band burst at 0.8..1.2 s.
+fn writeStereoVocalWav(tmp_dir: Io.Dir, dir: []const u8) ![]u8 {
+    const rate: u32 = 16000;
+    const frames: usize = rate * 2;
+    const data_bytes: u32 = @intCast(frames * 2 * 2);
+    const total = 44 + data_bytes;
+    const buf = try testing.allocator.alloc(u8, total);
+    defer testing.allocator.free(buf);
+    @memcpy(buf[0..4], "RIFF");
+    std.mem.writeInt(u32, buf[4..8], total - 8, .little);
+    @memcpy(buf[8..12], "WAVE");
+    @memcpy(buf[12..16], "fmt ");
+    std.mem.writeInt(u32, buf[16..20], 16, .little);
+    std.mem.writeInt(u16, buf[20..22], 1, .little); // PCM
+    std.mem.writeInt(u16, buf[22..24], 2, .little); // stereo
+    std.mem.writeInt(u32, buf[24..28], rate, .little);
+    std.mem.writeInt(u32, buf[28..32], rate * 4, .little);
+    std.mem.writeInt(u16, buf[32..34], 4, .little);
+    std.mem.writeInt(u16, buf[34..36], 16, .little);
+    @memcpy(buf[36..40], "data");
+    std.mem.writeInt(u32, buf[40..44], data_bytes, .little);
+
+    var prng = std.Random.DefaultPrng.init(42);
+    const rng = prng.random();
+    var bp = media.speech.Bandpass.init(rate);
+    for (0..frames) |n| {
+        const bg_l = (rng.float(f32) * 2 - 1) * 0.002;
+        const bg_r = (rng.float(f32) * 2 - 1) * 0.002;
+        var burst: f32 = 0;
+        if (n >= rate * 60 / 100 and n < rate * 90 / 100) {
+            // Modulated envelope so the burst passes the syllabic modulation gate.
+            const env: f32 = if ((n / (rate / 20)) % 2 == 0) 0.50 else 0.12;
+            burst = bp.step((rng.float(f32) * 2 - 1) * env);
+        }
+        const l: i16 = @intFromFloat(std.math.clamp(bg_l + burst, -1.0, 1.0) * 32000.0);
+        const r: i16 = @intFromFloat(std.math.clamp(bg_r + burst, -1.0, 1.0) * 32000.0);
+        const off = 44 + n * 4;
+        std.mem.writeInt(i16, buf[off..][0..2], l, .little);
+        std.mem.writeInt(i16, buf[off + 2 ..][0..2], r, .little);
+    }
+    try tmp_dir.writeFile(testing.io, .{ .sub_path = "vocal.wav", .data = buf });
+    return std.fs.path.join(testing.allocator, &.{ dir, "vocal.wav" });
+}
+
 // ---------------------------------------------------------------------------
 // Help and the dialogs
 // ---------------------------------------------------------------------------
@@ -1082,4 +1211,88 @@ test "stream index parsing rejects non-numbers" {
     try h.runFailing("switch-video abc");
     try h.runFailing("switch-audio -1");
     try h.runFailing("set-audio-delay abc");
+}
+
+test "video-cuts, render-video and sub-check-timing --video run end to end" {
+    var h: Harness = undefined;
+    try h.init();
+    defer h.deinit();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+
+    // Without video loaded, video commands and `--video` fail cleanly.
+    try h.runFailing("video-cuts");
+    try h.runFailingFmt("render-video -s 0ms -e +1s -p {s}/none.png", .{dir});
+
+    const sample = try copySample(tmp.dir);
+    defer testing.allocator.free(sample);
+    try h.runFmt("load-video -p {s} --audio", .{sample});
+    const video = h.f.api.video.currentStream() catch unreachable;
+    const audio = h.f.api.audio.currentStream() catch unreachable;
+    try waitLoaded(&h, video);
+    try waitLoaded(&h, audio);
+
+    try h.run("sub-insert --at 100ms --duration 800ms --text 'First line'");
+    try h.run("sub-insert --at 1000ms --duration 800ms --text 'Second line'");
+
+    // `video-cuts` succeeds and populates the session cut cache.
+    try h.run("video-cuts -s 0ms -e +1800ms");
+    {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, h.lastLogLine(), .{});
+        defer parsed.deinit();
+        try testing.expect(parsed.value.object.get("cuts") != null);
+        try testing.expect(parsed.value.object.get("fps").?.float > 20.0);
+    }
+    // Second narrower call hits the session cache.
+    try h.run("video-cuts -s 200ms -e +800ms");
+
+    // Validation errors on bad arguments.
+    try h.runFailing("video-cuts -s 1000ms -e 500ms");
+    try h.runFailing("video-cuts --threshold 0.99");
+    try h.runFailingFmt("render-video -s 0ms -e +50ms -p {s}/short.png", .{dir});
+    try h.runFailingFmt("render-video -s 0ms -e +61s -p {s}/long.png", .{dir});
+    try h.runFailingFmt("render-video -s 0ms -e +1s --crop 0.1,0.2 -p {s}/badcrop.png", .{dir});
+
+    // Full-frame contact sheet: 4×2 of 160×120 (sample.mkv is 64×48 = 4:3).
+    const strip_path = try std.fs.path.join(testing.allocator, &.{ dir, "strip.png" });
+    defer testing.allocator.free(strip_path);
+    try h.runFmt("render-video -s 0ms -e +1500ms --frames 8 --cols 4 --tile-width 160 -p {s}", .{strip_path});
+    {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, h.lastLogLine(), .{});
+        defer parsed.deinit();
+        try testing.expectEqual(@as(usize, 8), parsed.value.object.get("tiles").?.array.items.len);
+        try testing.expect(parsed.value.object.get("motion_boxes") != null);
+    }
+    {
+        const bytes = try tmp.dir.readFileAlloc(testing.io, "strip.png", testing.allocator, .limited(1 << 22));
+        defer testing.allocator.free(bytes);
+        const img = try media.png.decode(testing.allocator, bytes);
+        defer img.deinit(testing.allocator);
+        // 4 * 160 + 3 * 2 = 646, 2 * 120 + 1 * 2 = 242.
+        try testing.expectEqual(@as(u32, 646), img.width);
+        try testing.expectEqual(@as(u32, 242), img.height);
+    }
+
+    // Native-resolution `--crop` + explicit `--times`.
+    const crop_path = try std.fs.path.join(testing.allocator, &.{ dir, "crop.png" });
+    defer testing.allocator.free(crop_path);
+    try h.runFmt("render-video --times 100,500,900,1300 --cols 2 --tile-width 160 --crop 0.2,0.2,0.5,0.5 -p {s}", .{crop_path});
+    {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, h.lastLogLine(), .{});
+        defer parsed.deinit();
+        try testing.expectEqual(@as(usize, 4), parsed.value.object.get("tiles").?.array.items.len);
+        try testing.expect(parsed.value.object.get("crop") != null);
+    }
+
+    // `sub-check-timing --video` adds `video_cuts` alongside audio timing checks.
+    try h.run("sub-check-timing --all --video");
+    {
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, h.lastLogLine(), .{});
+        defer parsed.deinit();
+        try testing.expect(parsed.value.object.get("video_cuts") != null);
+        try testing.expectEqual(@as(usize, 2), parsed.value.object.get("lines").?.array.items.len);
+    }
 }
