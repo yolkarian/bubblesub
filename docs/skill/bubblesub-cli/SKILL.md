@@ -95,7 +95,9 @@ anything runs.
 
 - Changes appear in the GUI at once and the person can undo them with Ctrl+Z. Read `rev`
   (or use `--if-rev`) before building on what you read earlier.
-- `--reveal` selects the lines you changed, so the grid scrolls to them.
+- `--reveal` selects the lines you changed, so the grid scrolls to them without moving keyboard focus
+  away from the widget or window you are working in. Normal CLI commands never raise or focus the
+  bubblesub window; only `focus-widget` and interactive dialogs (`--interactive`) change focus.
 - Dialog commands (`manage-styles`, `file-properties`, `spell-check`, `search`, …) answer
   `interactive_only` with the scriptable alternative in `hint`. `--interactive` opens the
   dialog for the person and waits until it is closed.
@@ -184,13 +186,27 @@ You cannot listen, so read the audio two ways and let each check the other:
   to zoom onto a speaker's face/mouth at native resolution and verify the exact frame the mouth
   opens or closes.
 
+  **Important caveat for Vision LLMs (dubbed / audio-only tracks):** shot cuts and mouth movement
+  in the picture belong to the original-language animation. Original-language tracks and subtitles
+  that follow shot cuts can use `CUT` borders and zoomed mouths for exact boundaries. Dubbed tracks
+  and pure audio-timed subtitle conventions often do not snap to shot cuts, and a dub line can start
+  or end at a different moment from the on-screen mouth flaps or keep speaking across a cut. For
+  those tracks, do **not** use visual mouth motion or shot-cut snapping to decide exact subtitle
+  timing: treat the audio track's own speech metrics as primary, and use `render-video` only for
+  coarse checks (obvious silence/bleed past a cut into unrelated visuals, speaker presence, or
+  verifying which visible character is speaking) unless the target subtitle convention is known to
+  follow shot cuts.
+
 Where audio numbers and picture disagree, render that spot zoomed with `--speech` and decide from
 the picture and anchor metrics: use `D*` anchors where width, pitch/timbre jump and syllable counts
 match the two lines; check `U*` / `nearby_vocal` for cries or whispers; check muted-grey regions
 when BGM bleeds into the track; use `--threshold 4` for quiet speech. Keep video matching as the
-final tie-breaker: never let a subtitle bleed a few frames past a shot cut into an unrelated scene,
-snap shot-bounded starts to the cut (`C*.pts`) and shot-bounded ends to `two_frames_before` when
-appropriate, and use zoomed `render-video --crop` to confirm exact mouth openings on quiet onsets.
+final tie-breaker only when the track follows the picture's shot cuts: never let a subtitle bleed a
+few frames past a shot cut into an unrelated scene, snap shot-bounded starts to the cut (`C*.pts`)
+and shot-bounded ends to `two_frames_before` when appropriate, and use zoomed `render-video --crop`
+to confirm exact mouth openings on quiet onsets in original-language audio. For a dub that does
+not follow shot cuts, ignore those visual snaps and rely on `audio-speech` / `render-audio` /
+`sub-check-timing`.
 
 ## Subtitling a video from scratch
 
