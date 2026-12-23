@@ -667,7 +667,7 @@ pub const sub_check_timing: api.Command = .{
     .help_text = "Checks the times of subtitles against the speech in the audio.",
     .help_text_extra = "Compares every line with the speech audio-speech finds under it. Issues: " ++
         "no_speech (nothing voiced under the line; nearby_vocal lists unvoiced vocal bursts such as " ++
-        "gasps or screams), start_late and end_early (the line cuts off speech by more than --tolerance), " ++
+        "gasps or screams), start_late and end_early (at a boundary not shared with a neighbour, the line cuts off speech by more than --tolerance), " ++
         "start_early and end_late (the line shows more than --slack before or after the speech). A " ++
         "boundary inside speech that runs on into a neighbouring line is not judged (start_shared, " ++
         "end_shared); start_dips and end_dips list the rich dips within a second of it (width_ms, " ++

@@ -65,7 +65,10 @@ stdout is one JSON object (text on a terminal; `--format json` forces JSON, `--p
   `+500ms` or `-2f`, and anchors: `cf`, `pf`, `nf` (current, previous, next frame), `pkf`, `nkf`
   (keyframes), `s3.s`, `s3.e` (start and end of line 3), `cs.s`, `ps.e`, `ns.s` (the selected,
   previous and next line), `a.s`, `a.e` (audio selection), `av.s`, `av.e` (audio view), `min`,
-  `max` and `dsd` (default duration). They combine: `s3.e+500ms`.
+  `max` and `dsd` (default duration). They combine: `s3.e+500ms`. A negative
+  time with a unit must be attached with `=` (`--by=-250ms`, `-s=-2f`), because
+  argparse reads `-250ms` as an option; bare negative integers (`--by -250`)
+  work as values.
 - With a video loaded, edited times snap to its frames unless `--no-align`.
 
 ## Editing safely
@@ -81,7 +84,7 @@ stdout is one JSON object (text on a terminal; `--format json` forces JSON, `--p
 
 ```sh
 bubblesub-cli batch <<'EOF'
-sub-shift -t 10..last --by 250
+sub-shift -t 10..9999 --by 250
 sub-set -t 12 --literal --text '{\an8}SIGN'
 ["sub-insert", "--at", "61000", "--duration", "1500", "--text", "New line"]
 EOF
@@ -172,9 +175,10 @@ You cannot listen, so read the audio two ways and let each check the other:
   - Move and zoom with `-s`/`-e` (default 6 s, at most 60 s; 30–60 s overview, 4–6 s for timing,
     2–3 s to inspect a disputed split).
 - **Cross-check.** `sub-check-timing` (or `-t 10..20`) lists lines that do not fit the speech or
-  share it with a neighbour: `start_late`/`end_early` (cuts speech by more than `--tolerance`),
-  `start_early`/`end_late` (more than `--slack` of silence), `no_speech` (with `nearby_vocal`
-  listing any unvoiced vocal burst like a gasp or scream), plus `cps` and `audio_peaks` per line.
+  share it with a neighbour: `start_late`/`end_early` (at a boundary not shared with a neighbour,
+  the line cuts speech by more than `--tolerance`), `start_early`/`end_late` (more than `--slack`
+  of silence), `no_speech` (with `nearby_vocal` listing any unvoiced vocal burst like a gasp or
+  scream), plus `cps` and `audio_peaks` per line.
   Shared boundaries (`start_shared`/`end_shared`) list `start_dips`/`end_dips` with full split
   metrics (`width_ms`, `delta_f0_st`, `timbre_delta`, `score`, `peaks_before`/`peaks_after`).
 - **Final video filter (optional, after audio passes).** Once audio metrics and `render-audio`
@@ -222,8 +226,9 @@ rough times, and bubblesub turns it into timed subtitles.
    `render-audio` window by window to see which stretch is which line, a batch of
    `sub-set -t N -s START -e END`, then `sub-check-timing`. A keyframe (`video-keyframes`) close
    to an end is worth snapping to.
-4. Check: `sub-list --fields index,start,end,cps,text --limit 0` (above about 20 characters
-   per second reads too fast: split or shorten the line), `spell-list`, and no line starting
+4. Check: `sub-list --fields index,start,end,cps,text --limit 0` (above
+   `subs.max_characters_per_second`, 15 by default and highlighted in the grid, reads too fast:
+   split or shorten the line), `spell-list`, and no line starting
    before the previous one ends.
 5. `save-as -p ep01.ass`: the file remembers the video, so `start ep01.ass` loads it again.
 
@@ -241,7 +246,8 @@ rotation, and `save-screenshot --pts T -p shot.png -i` to look at the result.
   `render-audio -s 's12.s-1s' -e 's12.e+1s' --speech -p l12.png`, then
   `sub-set -t 12 -s 41230 -e 43900`.
 - Shift everything: `sub-shift -t all --by -1001`; move lines 10 onward so that line 10 starts
-  at 1:02: `sub-shift -t 10..last --to 1:02.000`.
+  at 1:02: `sub-shift -t 10..9999 --to 1:02.000` (range bounds are numeric indexes; out-of-file
+  indexes are dropped).
 - Find and replace: `sub-find --regex 'colou?r'`, `sub-replace colour color`.
 - Styles: `style-list`, `style-add Sign --from Default --alignment 8`,
   `style-set Default --size 52`, `style-rename Old New` (renames it in the lines too).

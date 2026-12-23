@@ -86,7 +86,7 @@ finds the bundled editor.
 ## [Dependencies]($heading.id('dependencies'))
 
 - [Zig](https://ziglang.org) 0.17.1
-- [GTK](https://gtk.org) 4.10 or newer
+- [GTK](https://gtk.org) 4.12 or newer
 - [libmpv](https://github.com/mpv-player/mpv)
 - [ffms2](https://github.com/FFMS/ffms2)
 - [libass](https://github.com/libass/libass)
@@ -101,13 +101,15 @@ finds the bundled editor.
   the style preview)
 
 The Zig packages the build uses (zigimg, z2d, num, zig-msgpack and zig-clap,
-pinned in `build.zig.zon`) are downloaded by `zig build`.
+pinned in `build.zig.zon`) are downloaded by `zig build`, which needs `git`
+for the git-pinned ones and `pkg-config` (`pkgconf` on Homebrew) to locate the
+C libraries.
 
 On Debian and Ubuntu, install Zig from
 [ziglang.org](https://ziglang.org/download/) and the libraries with:
 
 ```
-sudo apt-get install libgtk-4-dev libmpv-dev libffms2-dev libass-dev \
+sudo apt-get install git pkg-config libgtk-4-dev libmpv-dev libffms2-dev libass-dev \
     libenchant-2-dev libepoxy-dev librsvg2-common libyaml-dev libpcre2-dev \
     libsndfile1-dev libswscale-dev
 ```

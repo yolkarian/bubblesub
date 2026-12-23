@@ -32,7 +32,7 @@ with GTK, libmpv, ffms2, libass, FFmpeg, enchant-2, the GSettings schemas, the
 Adwaita icons and DejaVu, plus a `bubblesub` launcher that points the loader
 and the module search paths at the bundled copies.
 
-The bundle is built on Ubuntu 24.04, the oldest release with GTK 4.10+, so it
+The bundle is built on Ubuntu 24.04, the oldest release with GTK 4.12+, so it
 runs on any host with glibc 2.39 or newer. glibc itself, the X11/Wayland
 session, the GPU's OpenGL driver and the sound server stay on the host.
 

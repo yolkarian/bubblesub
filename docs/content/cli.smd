@@ -20,9 +20,10 @@ bubblesub-cli stop
 
 Every command of the editor is a verb (`bubblesub-cli help` lists them), plus
 commands made for scripts: `sub-list`, `state`, `style-*`, `info-*`,
-`sub-find`/`sub-replace`, `spell-list`, `sub-tag`, `video-frames`, and for
-timing to the speech `audio-speech`, `render-audio` and `sub-check-timing`
-(see the guide below).
+`sub-find`/`sub-replace`, `spell-list`, `sub-tag`, `video-frames`,
+`video-keyframes`, `video-cuts`, `render-video`, and for timing to the speech
+`audio-levels`, `audio-speech`, `render-audio` and `sub-check-timing` (see
+the guide below).
 
 # [Answers and errors]($heading.id('answers-and-errors'))
 

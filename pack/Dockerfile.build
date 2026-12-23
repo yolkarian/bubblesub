@@ -1,6 +1,6 @@
 # Build environment for the portable Linux tarball.
 #
-# Ubuntu 24.04 is the oldest release that ships GTK 4.10+ (4.14 here), so a
+# Ubuntu 24.04 is the oldest release that ships GTK 4.12+ (4.14 here), so a
 # bundle built on it runs on any distro with glibc >= 2.39.
 #
 # The Zig toolchain is downloaded from ziglang.org in the `zig-download`

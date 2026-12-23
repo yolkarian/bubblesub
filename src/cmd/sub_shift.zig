@@ -35,7 +35,7 @@ pub const sub_shift: api.Command = .{
             .value_type = .time,
             .flags = &.{"--by"},
             .group = 0,
-            .help = "amount to shift by: 500 or +500ms later, -1.5s earlier, +2f two frames",
+            .help = "amount to shift by: 500 or +500ms later, --by=-1.5s earlier (a negative value with a unit follows =), +2f two frames",
         },
         .{
             .dest = "to",
@@ -54,7 +54,7 @@ pub const sub_shift: api.Command = .{
     .groups = &.{.{}},
     .examples = &.{
         .{ .cmdline = "sub-shift -t all --by -250", .help = "everything a quarter second earlier" },
-        .{ .cmdline = "sub-shift -t 10..last --to 1:02.000", .help = "move lines 10 onward so that line 10 starts at 1:02" },
+        .{ .cmdline = "sub-shift -t 10..9999 --to 1:02.000", .help = "move lines 10 onward so that line 10 starts at 1:02" },
     },
     .isEnabled = sub_util.targetEnabled,
     .run = runShift,

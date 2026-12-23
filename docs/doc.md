@@ -558,7 +558,7 @@ Usage: `style‑set name [--font=…] [--size=…] [--bold=…] [--italic=…] [
 * `--encoding`: font encoding (1: default)
 
 ### <a name="cmd-sub-check-timing"></a>`sub‑check‑timing`
-Checks the times of subtitles against the speech in the audio. Compares every line with the speech audio-speech finds under it. Issues: no_speech (nothing voiced under the line; nearby_vocal lists unvoiced vocal bursts such as gasps or screams), start_late and end_early (the line cuts off speech by more than --tolerance), start_early and end_late (the line shows more than --slack before or after the speech). A boundary inside speech that runs on into a neighbouring line is not judged (start_shared, end_shared); start_dips and end_dips list the rich dips within a second of it (width_ms, delta_f0_st, timbre_delta, score, peaks_before/peaks_after) to tell sentence or speaker breaks apart from short consonant closures. Each listed line also reports cps (characters per second) and audio_peaks (estimated syllables under the line). With --video, also checks boundaries against visual shot cuts of the loaded video (end_bleeds_past_cut, start_crosses_cut, start_after_cut, end_short_of_cut) as a final video filter. uncovered lists speech of 500 ms or more under no line. Comment lines are skipped.
+Checks the times of subtitles against the speech in the audio. Compares every line with the speech audio-speech finds under it. Issues: no_speech (nothing voiced under the line; nearby_vocal lists unvoiced vocal bursts such as gasps or screams), start_late and end_early (at a boundary not shared with a neighbour, the line cuts off speech by more than --tolerance), start_early and end_late (the line shows more than --slack before or after the speech). A boundary inside speech that runs on into a neighbouring line is not judged (start_shared, end_shared); start_dips and end_dips list the rich dips within a second of it (width_ms, delta_f0_st, timbre_delta, score, peaks_before/peaks_after) to tell sentence or speaker breaks apart from short consonant closures. Each listed line also reports cps (characters per second) and audio_peaks (estimated syllables under the line). With --video, also checks boundaries against visual shot cuts of the loaded video (end_bleeds_past_cut, start_crosses_cut, start_after_cut, end_short_of_cut) as a final video filter. uncovered lists speech of 500 ms or more under no line. Comment lines are skipped.
 
 Usage: `sub‑check‑timing [-t|--target=all] [--tolerance=150ms] [--slack=1000ms] [--all] [--video] [--limit=200] [--channel=auto] [--threshold=6] [--min-gap=150ms] [--min-speech=100ms]`
 * `-t`, `--target`: subtitles to check
@@ -717,7 +717,7 @@ Shifts given subtitles. Without --by or --to, prompts user to provide amount to 
 
 Usage: `sub‑shift [-t|--target=selected] [--by=…] [--to=…] [--no-align]`
 * `-t`, `--target`: subtitles to shift
-* `--by`: amount to shift by: 500 or +500ms later, -1.5s earlier, +2f two frames
+* `--by`: amount to shift by: 500 or +500ms later, --by=-1.5s earlier (a negative value with a unit follows =), +2f two frames
 * `--to`: new start of the first subtitle; the others keep their distance to it
 * `--no-align`: don't realign subtitles to video frames
 

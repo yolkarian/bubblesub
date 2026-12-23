@@ -15,7 +15,8 @@
     - `menu.conf`: configurable additional user menus
 - `$XDG_CONFIG_HOME/bubblesub/scripts` contains the user
   [plugins](/plugins/) (`*.lua`).
-- `$XDG_CACHE_HOME/bubblesub/` caches time codes and such
+- `$XDG_CACHE_HOME/bubblesub/` caches the ffms2 media index (`.ffindex`) and
+  the video band's decoded pixel columns (`*.dat`)
   (`~/.cache/bubblesub/` when unset).
 
 A headless session started for `bubblesub-cli` reads the configuration but
